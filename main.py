@@ -4411,6 +4411,10 @@ class NoteWindow(tk.Toplevel):
             if not hidden:
                 self.update_idletasks()
                 if redraw:
+                    # 恢复数屏缓冲会改 Text 高度，Tk 随即把它的视图夹回文首；
+                    # 趁真窗口还不可见时做完，露出来之前不会闪一帧别处的内容。
+                    for editor in self.editors:
+                        editor._draw_strikes()
                     self._repair_resize_frame()
             restored_geometry = True
             self.d.update(zip(("x", "y", "w", "h"), target))
@@ -4443,7 +4447,7 @@ class NoteWindow(tk.Toplevel):
                 surface.close()
             self._resize_surface = None
             self._resize_busy = self._resize_ending = self._resize_release_pending = self._resize_cancel_requested = False
-        # 拉伸期间正文只保留一屏缓冲，结束后在空闲时恢复数屏缓冲，滚动仍然顺滑。
+        # 数屏缓冲已在交接前恢复；这里只在空闲时重排标点避头，拉伸期间保持流畅。
         for editor in self.editors:
             editor._queue_strikes(measure=False)
         if not hidden and self.d["z"] == "bottom" and self.d.get("visible", True) and user32.IsIconic(self.hwnd):

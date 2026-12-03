@@ -1633,6 +1633,28 @@ class NoteEditingTests(unittest.TestCase):
             self.app.root.update()
             wrap.assert_called_once()
 
+    def test_resize_restores_text_buffer_before_the_window_is_shown(self):
+        note = self.note
+        editor = note.editors[0]
+        editor.lines = [{"type": "todo", "text": f"待办 {i}", "checked": i % 3 == 0} for i in range(1, 25)]
+        editor.render()
+        self.app.root.update()
+        editor.body.yview_moveto(.4)
+        self.app.root.update()
+        surface = self._begin_resize_session()
+        shown = []
+        close = surface.close
+
+        def close_after_final_layout():
+            shown.append((note.text.winfo_height(), note.text.winfo_y()))
+            close()
+
+        with patch.object(surface, "close", side_effect=close_after_final_layout):
+            self._resize_to_pointer(222, 400)
+            note._finish_resize()
+            self.app.root.update()  # 空闲重排结束后，正文窗口不应再挪动或改高度。
+        self.assertEqual(shown, [(note.text.winfo_height(), note.text.winfo_y())])
+
     def test_unchanged_rectangle_skips_frame_and_latest_pointer_wins(self):
         note = self.note
         surface = self._begin_resize_session()
