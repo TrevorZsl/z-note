@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -14,7 +15,7 @@ from PySide6.QtTest import QTest
 from test_editor import EditorCase, app, line, note
 
 import storage
-from znote import hotkeys, platform
+from znote import hotkeys, platform, visibility
 from znote import app as application
 from znote.popups import ContextMenu
 
@@ -302,14 +303,18 @@ class AppTests(AppCase):
         spin(.3)
         window = instance.notes["test"]
         place = window.pos()
-        instance.motion.change(window, False, duration=.16, offset=(24, 0))
-        spin(.08)
-        self.assertTrue(0 < window.windowOpacity() < 1)
-        self.assertNotEqual(window.pos(), place)
-        middle = window.windowOpacity()
-        instance.motion.change(window, True, duration=.16, offset=(24, 0))
-        self.assertAlmostEqual(window.windowOpacity(), middle, delta=.05)
-        spin(.3)
+        # 时间由测试推进，电脑卡顿时也能停在动画中间。
+        with patch.object(visibility, "time", SimpleNamespace(perf_counter=lambda: now)):
+            now = 100
+            instance.motion.change(window, False, duration=.16, offset=(24, 0))
+            now += .08
+            instance.motion._tick()
+            self.assertAlmostEqual(window.windowOpacity(), .5, delta=.01)
+            self.assertEqual(window.x(), place.x() + 12)
+            instance.motion.change(window, True, duration=.16, offset=(24, 0))
+            self.assertAlmostEqual(window.windowOpacity(), .5, delta=.01)
+            now += .2
+            instance.motion._tick()
         self.assertEqual((window.pos(), window.windowOpacity(), window.isVisible()), (place, 1, True))
         instance.hide_all()
         spin(.3)
