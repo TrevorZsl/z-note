@@ -83,6 +83,8 @@ with tempfile.TemporaryDirectory() as folder, patch.object(storage, "DATA_DIR", 
     subprocess.run(["open", "-a", "Finder"], check=True)    # 切走后，前移的置底便签应回到底层
     shoot("other-app")
     final = levels()
+    dock = [platform.macos._window(w).level() for w in (instance.dock, *instance.dock.bookmarks.values())]
+    print("dock level", dock)
     instance.quit()
-    if final != {"置顶": 3, "置底": -1, "双栏": 0}:
-        sys.exit("便签层级不对")
+    if final != {"置顶": 3, "置底": -1, "双栏": 0} or set(dock) != {3}:
+        sys.exit("便签或收纳栏层级不对")

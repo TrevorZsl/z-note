@@ -12,6 +12,7 @@ import AppKit
 import objc
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication
+from PySide6.QtWidgets import QApplication
 
 from .. import hotkeys
 
@@ -116,7 +117,7 @@ def window_message(_widget, _message):
 
 
 class BottomGuard(QObject):
-    """切换应用后恢复便签层级：Qt 会把窗口改回默认层，临时前移的置底便签也要放回去。"""
+    """切换应用后恢复便签和收纳栏的层级：Qt 会把窗口改回默认层，临时前移的置底便签也要放回去。"""
 
     def __init__(self, notes, parent=None):
         super().__init__(parent)
@@ -133,6 +134,10 @@ class BottomGuard(QObject):
             if not note.dock_revealing:
                 note.temporarily_raised = note.temporarily_raised and active
                 apply_z(note)
+        for widget in QApplication.topLevelWidgets():
+            if (widget.isVisible() and widget.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+                    and not is_topmost(widget)):
+                _window(widget).setLevel_(TOP)
 
 
 class ResizeFrame:
