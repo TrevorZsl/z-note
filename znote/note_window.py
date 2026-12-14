@@ -40,9 +40,22 @@ class _TitleEdit(QLineEdit):
         self.textChanged.connect(chip.refit)
 
     def inputMethodEvent(self, event):
-        self.preedit = event.preeditString()
+        if not self.preedit and event.preeditString():
+            self._original = self.text(), self.selectionStart(), self.selectionLength(), self.cursorPosition()
+        composing, self.preedit = self.preedit, event.preeditString()
         super().inputMethodEvent(event)
+        if composing and not self.preedit and not event.commitString():
+            self.restore()
         self.parent().refit()
+
+    def restore(self):
+        """取消组词：Qt 在组词开始时已删掉选中的文字，这里放回来。"""
+        self.preedit = ""
+        text, start, length, cursor = self._original
+        self.setText(text)
+        self.setCursorPosition(cursor)
+        if start >= 0:
+            self.setSelection(start, length)
 
     def contextMenuEvent(self, event):
         event.accept()
@@ -97,6 +110,8 @@ class TitleChip(QWidget):
     def commit(self):
         if self.edit is None:
             return
+        if self.edit.preedit:
+            self.edit.restore()
         edit, self.edit = self.edit, None
         self.note["title"] = edit.text().strip()
         edit.hide()
@@ -238,12 +253,14 @@ class NoteWindow(QWidget):
         platform.apply_z(self)
         self.setGeometry(note["x"], note["y"], note["w"], note["h"])
         self._update_state()
+        self.setFocus()     # 显示或激活时光标不自动进正文，免得误敲的键写进便签
 
     # ---- 各栏 ----
     @property
     def editor(self):
-        """有焦点的一栏，都没有时为左栏。"""
-        return next((editor for editor in self.editors if editor.hasFocus()), self.editors[0])
+        """最近编辑的一栏（窗口未激活时也算），都没有时为左栏。"""
+        focused = self.focusWidget()
+        return focused if focused in self.editors else self.editors[0]
 
     @property
     def composing(self):
