@@ -1,25 +1,23 @@
-"""Windows 专用：无边框窗口、DWM 圆角和系统动画设置。"""
+"""Windows 专用：无边框窗口、DWM 圆角、置顶置底、全局快捷键和系统动画设置。"""
 import ctypes
 from ctypes import wintypes
+import os
 from types import SimpleNamespace
 
-from PySide6.QtCore import QPoint
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QObject, QPoint, Qt, QTimer
+from PySide6.QtGui import QCursor, QGuiApplication, QImage, QPixmap
+from PySide6.QtWidgets import QWidget
 
 from resize_surface import ResizeSurface
 
+from .. import hotkeys
+
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
+_gdi32 = ctypes.WinDLL("gdi32")
 _dwmapi = ctypes.WinDLL("dwmapi")
-_user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
-_user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-_user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
-_user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-_user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-                                 ctypes.c_int, ctypes.c_int, wintypes.UINT]
-_user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, wintypes.LPVOID, wintypes.UINT]
-_user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-_user32.DefWindowProcW.restype = ctypes.c_ssize_t
-_dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+_LONG_PTR = ctypes.c_ssize_t
+_WINEVENTPROC = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG,
+                                   wintypes.LONG, wintypes.DWORD, wintypes.DWORD)
 
 
 class _WINDOWPOS(ctypes.Structure):
@@ -28,36 +26,315 @@ class _WINDOWPOS(ctypes.Structure):
                 ("flags", wintypes.UINT)]
 
 
+class _ICONINFO(ctypes.Structure):
+    _fields_ = [("fIcon", wintypes.BOOL), ("xHotspot", wintypes.DWORD), ("yHotspot", wintypes.DWORD),
+                ("hbmMask", wintypes.HBITMAP), ("hbmColor", wintypes.HBITMAP)]
+
+
+for _name, _result, *_arguments in (
+        ("GetWindowLongPtrW", _LONG_PTR, wintypes.HWND, ctypes.c_int),
+        ("SetWindowLongPtrW", _LONG_PTR, wintypes.HWND, ctypes.c_int, _LONG_PTR),
+        ("SetWindowPos", wintypes.BOOL, wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+         ctypes.c_int, ctypes.c_int, wintypes.UINT),
+        ("SystemParametersInfoW", wintypes.BOOL, wintypes.UINT, wintypes.UINT, wintypes.LPVOID, wintypes.UINT),
+        ("DefWindowProcW", _LONG_PTR, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM),
+        ("CreateWindowExW", wintypes.HWND, wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+         ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU,
+         wintypes.HINSTANCE, wintypes.LPVOID),
+        ("DestroyWindow", wintypes.BOOL, wintypes.HWND),
+        ("GetTopWindow", wintypes.HWND, wintypes.HWND),
+        ("GetWindow", wintypes.HWND, wintypes.HWND, wintypes.UINT),
+        ("IsWindowVisible", wintypes.BOOL, wintypes.HWND),
+        ("IsIconic", wintypes.BOOL, wintypes.HWND),
+        ("ShowWindow", wintypes.BOOL, wintypes.HWND, ctypes.c_int),
+        ("GetClassNameW", ctypes.c_int, wintypes.HWND, wintypes.LPWSTR, ctypes.c_int),
+        ("SetForegroundWindow", wintypes.BOOL, wintypes.HWND),
+        ("GetForegroundWindow", wintypes.HWND),
+        ("GetWindowThreadProcessId", wintypes.DWORD, wintypes.HWND, ctypes.POINTER(wintypes.DWORD)),
+        ("SetWinEventHook", wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE, _WINEVENTPROC,
+         wintypes.DWORD, wintypes.DWORD, wintypes.DWORD),
+        ("UnhookWinEvent", wintypes.BOOL, wintypes.HANDLE),
+        ("RegisterHotKey", wintypes.BOOL, wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT),
+        ("UnregisterHotKey", wintypes.BOOL, wintypes.HWND, ctypes.c_int),
+        ("LoadCursorW", wintypes.HANDLE, wintypes.HANDLE, wintypes.HANDLE),
+        ("CopyImage", wintypes.HANDLE, wintypes.HANDLE, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT),
+        ("GetIconInfo", wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(_ICONINFO)),
+        ("DestroyCursor", wintypes.BOOL, wintypes.HANDLE)):
+    _function = getattr(_user32, _name)
+    _function.restype, _function.argtypes = _result, _arguments
+_gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
+_dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+_dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+
+NOSIZE, NOMOVE, NOZORDER, NOACTIVATE = 0x0001, 0x0002, 0x0004, 0x0010
+STAY = NOSIZE | NOMOVE | NOACTIVATE
+HWND_TOP, HWND_BOTTOM, HWND_TOPMOST, HWND_NOTOPMOST = 0, 1, -1, -2
+
+_guard = None   # 正在运行的 BottomGuard
+
+
 def animations_enabled():
     allowed = wintypes.BOOL()
     return bool(_user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(allowed), 0) and allowed.value)
 
 
-def prepare_window(widget):
-    """圆角、细边框和阴影交给 DWM；可拉伸样式只用来取得阴影，非客户区由 window_message 去掉。"""
-    hwnd = int(widget.winId())
+def default_dpi():
+    return round(QGuiApplication.primaryScreen().logicalDotsPerInch())
+
+
+def round_window(widget):
+    """圆角、细边框和阴影交给 DWM。"""
     corner = ctypes.c_int(2)  # DWMWCP_ROUND
-    _dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner))
+    _dwmapi.DwmSetWindowAttribute(int(widget.winId()), 33, ctypes.byref(corner), ctypes.sizeof(corner))
+
+
+_cursors = {}
+
+
+def drag_cursor(shape):
+    """拖动和拉伸用的光标，取系统光标的 75%。"""
+    if shape not in _cursors:
+        Shape = Qt.CursorShape
+        identity = {Shape.SizeAllCursor: 32646, Shape.SizeHorCursor: 32644, Shape.SizeVerCursor: 32645,
+                    Shape.SizeFDiagCursor: 32642, Shape.SizeBDiagCursor: 32643}[shape]
+        size = max(12, _user32.GetSystemMetrics(13) * 3 // 4)
+        handle = _user32.CopyImage(_user32.LoadCursorW(None, identity), 2, size, size, 0)
+        info, image = _ICONINFO(), QImage()
+        if handle and _user32.GetIconInfo(handle, ctypes.byref(info)):
+            image = QImage.fromHICON(handle)
+            _gdi32.DeleteObject(info.hbmMask)
+            _gdi32.DeleteObject(info.hbmColor)
+        if handle:
+            _user32.DestroyCursor(handle)
+        _cursors[shape] = QCursor(shape) if image.isNull() else QCursor(
+            QPixmap.fromImage(image), info.xHotspot, info.yHotspot)
+    return _cursors[shape]
+
+
+# ---- 便签窗口 ----
+def prepare_window(widget):
+    """可拉伸样式只用来取得阴影，非客户区由 window_message 去掉；隐藏的所有者让便签不进任务栏。"""
+    hwnd = int(widget.winId())
+    round_window(widget)
+    # 每张便签独立成组，激活一张时不能连带前移其他便签。
+    owner = _user32.CreateWindowExW(0, "STATIC", None, 0x80000000, 0, 0, 0, 0, None, None, None, None)
+    if not owner:
+        raise ctypes.WinError(ctypes.get_last_error())
+    widget._owner_hwnd = owner
+    widget.destroyed.connect(lambda: _user32.DestroyWindow(owner))
     _user32.SetWindowLongPtrW(hwnd, -16, _user32.GetWindowLongPtrW(hwnd, -16) | 0x00040000)
-    _user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+    _user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, STAY | NOZORDER | 0x0020)
 
 
-def window_message(message):
-    """nativeEvent 的处理结果；None 表示交给 Qt。"""
+def apply_z(widget):
+    """按 note["z"] 和临时前移状态设置原生层级。"""
+    hwnd, z = int(widget.winId()), widget.note["z"]
+    _user32.SetWindowPos(hwnd, HWND_TOPMOST if z == "top" else HWND_NOTOPMOST, 0, 0, 0, 0, STAY)
+    # “显示桌面”悬停时的 Peek 会让窗口变透明，置底便签不参与。
+    excluded = wintypes.BOOL(z == "bottom")
+    _dwmapi.DwmSetWindowAttribute(hwnd, 12, ctypes.byref(excluded), ctypes.sizeof(excluded))
+    _user32.SetWindowLongPtrW(hwnd, -8, widget._owner_hwnd)
+    # 工具窗口会被最小化后的激活顺序跳过；APPWINDOW 会强制进任务栏。
+    _user32.SetWindowLongPtrW(hwnd, -20, _user32.GetWindowLongPtrW(hwnd, -20) & ~(0x80 | 0x40000))
+    if z == "bottom" and not widget.temporarily_raised:
+        _user32.SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, STAY)
+
+
+def lift(widget, topmost=False):
+    _user32.SetWindowPos(int(widget.winId()), HWND_TOPMOST if topmost else HWND_TOP, 0, 0, 0, 0, STAY)
+
+
+def activate(widget):
+    _user32.SetForegroundWindow(int(widget.winId()))
+
+
+def window_message(widget, message):
+    """便签 nativeEvent 的处理结果；None 表示交给 Qt。"""
     msg = wintypes.MSG.from_address(int(message))
-    if msg.message == 0x0083 and msg.wParam:  # WM_NCCALCSIZE：整个窗口都是客户区
+    kind, hwnd, wparam, lparam = msg.message, msg.hWnd, msg.wParam, msg.lParam
+    if kind == 0x0083 and wparam:  # WM_NCCALCSIZE：整个窗口都是客户区
         return 0
-    if msg.message == 0x0085:  # WM_NCPAINT
+    if kind == 0x0085:  # WM_NCPAINT
         return 0
-    if msg.message == 0x0086:  # WM_NCACTIVATE：保持浅色细边框
-        return _user32.DefWindowProcW(msg.hWnd, msg.message, 0, -1)
-    if msg.message == 0x0084:  # WM_NCHITTEST：八个方向的拉伸由便签自己处理
+    if kind == 0x0086:  # WM_NCACTIVATE：保持浅色细边框
+        return _user32.DefWindowProcW(hwnd, kind, 0, -1)
+    if kind == 0x0084:  # WM_NCHITTEST：八个方向的拉伸由便签自己处理
         return 1
-    if msg.message == 0x0046:  # WM_WINDOWPOSCHANGING：尺寸改变时不搬运旧像素
-        position = ctypes.cast(msg.lParam, ctypes.POINTER(_WINDOWPOS)).contents
-        if not position.flags & 0x0001:
-            position.flags |= 0x0100  # SWP_NOCOPYBITS
+    bottom = widget.note["z"] == "bottom"
+    if bottom and widget.note.get("visible", True):
+        # 显示桌面、最小化全部都不能收走置底便签。
+        hidden_by_shell = kind == 0x0018 and not wparam and not widget.resizing
+        minimized = (kind == 0x0005 and wparam == 1) or (kind == 0x0047 and _user32.IsIconic(hwnd))
+        if hidden_by_shell or minimized:
+            if _guard is not None:
+                _guard.request()
+            return 0
+        if kind == 0x0112 and wparam & 0xFFF0 == 0xF020:  # SC_MINIMIZE
+            return 0
+    if kind == 0x0112 and wparam & 0xFFF0 == 0xF000:  # SC_SIZE
+        return 0
+    if kind == 0x0046:  # WM_WINDOWPOSCHANGING
+        position = ctypes.cast(lparam, ctypes.POINTER(_WINDOWPOS)).contents
+        if not position.flags & NOSIZE:
+            position.flags |= 0x0100  # SWP_NOCOPYBITS：尺寸改变时不搬运旧像素
+        if bottom and not widget.temporarily_raised and not position.flags & NOZORDER:
+            position.hwndInsertAfter = _bottom_insert_after(hwnd)
     return None
+
+
+def _cloaked(hwnd):
+    value = wintypes.DWORD()
+    _dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(value), ctypes.sizeof(value))
+    return value.value
+
+
+def _bottom_insert_after(note_hwnd):
+    """置底便签该插在哪个窗口后面：桌面之上、其他窗口之下。
+    直接用 HWND_BOTTOM 会在 Win+D 后落到桌面后面。"""
+    reference = _guard.reference if _guard is not None else None
+    previous, topmost = HWND_TOP, None
+    reference_seen = reference is None
+    name = ctypes.create_unicode_buffer(256)
+    hwnd = _user32.GetTopWindow(None)
+    while hwnd:
+        if hwnd == reference:
+            reference_seen = True
+        if (hwnd != note_hwnd and _user32.IsWindowVisible(hwnd) and not _user32.IsIconic(hwnd)
+                and not _cloaked(hwnd)):
+            _user32.GetClassNameW(hwnd, name, len(name))
+            if name.value in ("Progman", "WorkerW"):
+                if not reference_seen:
+                    # “显示桌面”把桌面提到普通窗口之上，便签暂时跟上去，排在其他置顶窗口之下。
+                    return topmost or HWND_TOPMOST
+                if previous == HWND_TOP and _user32.GetWindowLongPtrW(note_hwnd, -20) & 0x8:
+                    return HWND_NOTOPMOST  # 桌面回落后离开临时的置顶层
+                return previous
+            if _user32.GetWindowLongPtrW(hwnd, -20) & 0x8:
+                topmost = hwnd
+            else:
+                previous = hwnd
+        hwnd = _user32.GetWindow(hwnd, 2)  # GW_HWNDNEXT
+    return HWND_BOTTOM  # 资源管理器可能正在重启
+
+
+class BottomGuard(QObject):
+    """监听系统窗口变化，让置底便签始终贴在桌面上。"""
+
+    def __init__(self, notes, parent=None):
+        super().__init__(parent)
+        global _guard
+        self._notes = notes
+        self._pending = QTimer(self, singleShot=True, interval=30, timeout=self.refresh)
+        # 独立的隐藏窗口标记普通窗口层的位置，它的句柄和顺序不会变。
+        self.reference = _user32.CreateWindowExW(0, "STATIC", None, 0x88000000, 0, 0, 0, 0,
+                                                 None, None, None, None)
+        self._hooks = []
+
+        @_WINEVENTPROC
+        def on_event(_hook, event, _hwnd, object_id, child_id, _thread, _time):
+            if event < 0x8000 or (object_id in (0, -4) and child_id == 0):
+                self.request()
+
+        self._callback = on_event
+        for first, last in ((0x0003, 0x0003), (0x0016, 0x0017), (0x8002, 0x8004)):
+            flags = 0 if first == 0x0003 else 2  # 前台变化也包括自己的窗口
+            hook = _user32.SetWinEventHook(first, last, None, on_event, 0, 0, flags)
+            if not hook:
+                self.stop()
+                raise ctypes.WinError(ctypes.get_last_error())
+            self._hooks.append(hook)
+        _guard = self
+
+    def request(self):
+        if not self._pending.isActive():
+            self._pending.start()
+
+    def stop(self):
+        global _guard
+        _guard = None
+        self._pending.stop()
+        for hook in self._hooks:
+            _user32.UnhookWinEvent(hook)
+        self._hooks = []
+        if self.reference:
+            _user32.DestroyWindow(self.reference)
+            self.reference = None
+
+    @staticmethod
+    def _app_in_front():
+        hwnd = _user32.GetForegroundWindow()
+        if not hwnd:
+            return True  # 激活切换的空档，先保持前移
+        while hwnd:
+            process = wintypes.DWORD()
+            _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process))
+            if process.value == os.getpid():
+                return True
+            hwnd = _user32.GetWindow(hwnd, 4)  # GW_OWNER，输入法窗口也算
+        return False
+
+    def refresh(self):
+        notes = list(self._notes())
+        if any(note.temporarily_raised for note in notes) and not self._app_in_front():
+            for note in notes:
+                note.temporarily_raised = False
+        for note in notes:
+            if note.note["z"] != "bottom" or not note.note.get("visible", True) or note.resizing:
+                continue
+            hwnd = int(note.winId())
+            if _user32.IsIconic(hwnd) or not _user32.IsWindowVisible(hwnd):
+                _user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+            if note.temporarily_raised:
+                continue
+            anchor = _bottom_insert_after(hwnd)
+            special = (HWND_TOP, HWND_BOTTOM, HWND_NOTOPMOST)
+            on_top = anchor == HWND_TOPMOST or (
+                anchor not in special and bool(_user32.GetWindowLongPtrW(anchor, -20) & 0x8))
+            flags = STAY | 0x0200 | 0x0400
+            # 先换到对应的层，再插到该层最后一个窗口后面；不改变便签保存的置底状态。
+            if on_top != bool(_user32.GetWindowLongPtrW(hwnd, -20) & 0x8):
+                _user32.SetWindowPos(hwnd, HWND_TOPMOST if on_top else HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+            # 有些系统窗口拒绝插入，改用它上面的下一个窗口。
+            while not _user32.SetWindowPos(hwnd, anchor, 0, 0, 0, 0, flags):
+                if anchor in (*special, HWND_TOPMOST):
+                    break
+                anchor = _user32.GetWindow(anchor, 3)  # GW_HWNDPREV
+                if anchor == hwnd:
+                    anchor = _user32.GetWindow(anchor, 3)
+                if not anchor:
+                    break
+                if not on_top and _user32.GetWindowLongPtrW(anchor, -20) & 0x8:
+                    anchor = HWND_NOTOPMOST
+
+
+class GlobalHotkeys(QWidget):
+    """在隐藏窗口上注册系统快捷键；triggered(动作) 在按下时调用。"""
+
+    def __init__(self, triggered):
+        super().__init__()
+        self._triggered = triggered
+        self._actions = {}
+
+    def register(self, action, value):
+        modifiers, key = hotkeys.parse(value)
+        identity = len(self._actions) + 1
+        if not _user32.RegisterHotKey(int(self.winId()), identity, modifiers | 0x4000, key):
+            return False
+        self._actions[identity] = action
+        return True
+
+    def stop(self):
+        for identity in self._actions:
+            _user32.UnregisterHotKey(int(self.winId()), identity)
+        self._actions = {}
+
+    def nativeEvent(self, event_type, message):
+        if event_type == b"windows_generic_MSG":
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == 0x0312 and msg.wParam in self._actions:
+                self._triggered(self._actions[msg.wParam])
+                return True, 0
+        return False, 0
 
 
 class ResizeFrame(ResizeSurface):
@@ -67,7 +344,7 @@ class ResizeFrame(ResizeSurface):
         self.widget = widget
         hwnd = int(widget.winId())
         note = SimpleNamespace(hwnd=hwnd, d=widget.note)
-        super().__init__(note, hwnd, widget.geometry().getRect())
+        super().__init__(note, hwnd, widget.geometry().getRect(), restore_bottom=not widget.temporarily_raised)
 
     def show_frame(self, rect):
         self.ensure_capacity(rect.width(), rect.height())

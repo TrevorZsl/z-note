@@ -1,0 +1,305 @@
+"""应用层：便签的新建、显隐、归档和删除，托盘、全局快捷键与保存。"""
+from copy import deepcopy
+from datetime import datetime
+import os
+import uuid
+
+from PySide6.QtCore import QObject, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import QAction, QColor, QCursor, QFont, QFontDatabase, QGuiApplication, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from bundled_fonts import CLASSIC_FAMILY, FONT_CHOICES, FONT_DIR, FONT_FAMILIES, FONT_FILES
+import storage
+from version import APP_VERSION
+
+from . import hotkeys, motion, platform
+from . import lines as ops
+from .editor import EditorStyle
+from .note_window import NoteWindow
+from .popups import MessageBox, set_ui_font
+from .visibility import NoteMotion
+
+
+def _now(timespec="microseconds"):
+    return datetime.now().isoformat(timespec=timespec)
+
+
+def _line(kind, text=""):
+    return {"type": kind, "text": text, "checked": False}
+
+
+def load_fonts():
+    for name in FONT_FILES:
+        if QFontDatabase.addApplicationFont(str(FONT_DIR / name)) < 0:
+            raise RuntimeError(f"无法加载内置字体：{FONT_DIR / name}")
+
+
+def app_icon():
+    pixmap = QPixmap(32, 32)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(255, 213, 79))
+    painter.drawRoundedRect(QRectF(1, 1, 30, 30), 7, 7)
+    font = QFont([CLASSIC_FAMILY])
+    font.setPixelSize(20)
+    painter.setFont(font)
+    painter.setPen(QColor(70, 58, 20))
+    painter.drawText(QRect(0, 0, 32, 31), Qt.AlignmentFlag.AlignCenter, "Z")
+    painter.end()
+    return QIcon(pixmap)
+
+
+def migrate(data):
+    """把旧数据补齐到当前结构，返回是否需要立即保存。"""
+    settings = data["settings"]
+    settings.setdefault("sideDock", True)
+    settings.setdefault("sideDockY", 0.5)
+    if settings.get("fontFamily") not in FONT_CHOICES:
+        settings["fontFamily"] = "classic"
+    if "toggleHotkey" in settings:
+        settings.setdefault("hideHotkey", settings.pop("toggleHotkey"))
+    data.setdefault("archives", [])
+    data.setdefault("deletedNotes", [])
+    for note in data["notes"]:
+        note.setdefault("editedAt", _now())
+    version = data.get("schemaVersion", 1)
+    if version < 2:
+        settings["opacity"] = 1.0
+        for note in data["notes"]:
+            note["opacity"] = 1.0
+    if version < 3:
+        # 旧版 bottom 只是未置顶，升级后保持原来的普通层级。
+        for note in data["notes"] + data["deletedNotes"]:
+            if note.get("z") == "bottom":
+                note["z"] = "normal"
+        data["schemaVersion"] = 3
+    return version < 3
+
+
+class App(QObject):
+    def __init__(self):
+        super().__init__()
+        first_launch = not os.path.exists(storage.DATA_FILE)
+        self.data = storage.load_data()
+        settings = self.data["settings"]
+        changed = migrate(self.data)
+        if not settings.get("uiDpi"):
+            # 首次运行记录系统 DPI，此后不再跟随系统缩放变化，画面始终一致。
+            settings["uiDpi"] = platform.default_dpi()
+            changed = True
+        load_fonts()
+        family = (QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont).family()
+                  if settings["fontFamily"] == "system" else FONT_FAMILIES[settings["fontFamily"]])
+        self.style = EditorStyle([family], settings["fontSize"], settings["uiDpi"])
+        set_ui_font([family], settings["uiDpi"])
+
+        self.notes = {}
+        self._cascade = 0
+        self.motion = NoteMotion(self)
+        self._save = QTimer(self, singleShot=True, interval=700, timeout=self.save_now)
+        self._restore_notes(show_welcome=first_launch)
+        self._guard = platform.BottomGuard(self.notes.values, self)
+        if changed:
+            self.save_now()
+        self._hotkeys = platform.GlobalHotkeys(self._hotkey_pressed)
+        for action in hotkeys.GLOBAL:
+            self._hotkeys.register(action, self.hotkey_text(action))
+        self._start_tray()
+
+    # ---- 便签管理 ----
+    def _restore_notes(self, *, show_welcome):
+        screen = QGuiApplication.primaryScreen().geometry()
+        settings = self.data["settings"]
+        if show_welcome:
+            self.data["notes"].append({
+                "id": str(uuid.uuid4()), "x": screen.width() - 480, "y": 90, "w": 440, "h": 580,
+                "title": "使用指南", "z": "top", "opacity": settings["opacity"], "color": settings["color"],
+                "visible": True, "editedAt": _now(),
+                "lines": [_line("text", "快速上手"), _line("todo", "勾选这条待办"),
+                          _line("text", "底部加号：添加待办"), _line("text", "顶部减号：隐藏便签"),
+                          _line("text", "右侧书签：找回便签"), _line("text"), _line("text", "其他操作"),
+                          _line("text", f"{self.hotkey_text('convert')} 切换待办"),
+                          _line("text", "右键编辑 · 拖动排序"), _line("text", "点标题改名"),
+                          _line("text", "托盘可显示全部便签")]})
+            self.data["welcomeVersion"] = APP_VERSION
+            self.save_now()
+        for note in self.data["notes"]:
+            note["x"] = min(max(0, note["x"]), max(0, screen.width() - 120))
+            note["y"] = min(max(0, note["y"]), max(0, screen.height() - 60))
+            # 旧数据太窄会挤掉工具栏。
+            note["w"] = max(note.get("w", 320), 520 if note.get("twoColumn") else 300)
+            note["h"] = max(note.get("h", 300), 240)
+            if note.get("z") not in ("normal", "bottom", "top"):
+                note["z"] = "normal"
+            # 保持透明直到全部就绪，再一起淡入。
+            self._open(note, transparent=True)
+        windows = list(self.notes.values())
+        if settings["showOnStartup"]:
+            self.show_all()
+        else:
+            for window in windows:
+                if window.note.get("visible", True):
+                    window.show()
+                    platform.apply_z(window)
+        shown = [window for window in windows if window.note.get("visible", True)]
+        self.motion.change_all(shown, True, first_show=True, show_window=False)
+        for window in windows:
+            if window not in shown:
+                window.setWindowOpacity(window.note["opacity"])
+
+    def _open(self, note, *, transparent=False):
+        window = self.notes[note["id"]] = NoteWindow(self, note, self.style, transparent=transparent)
+        return window
+
+    def new_note(self, *, animate=False):
+        offset = 24 * (self._cascade % 6)
+        self._cascade += 1
+        cursor, screen = QCursor.pos(), QGuiApplication.primaryScreen().geometry()
+        settings = self.data["settings"]
+        note = {"id": str(uuid.uuid4()),
+                "x": min(cursor.x() + offset, screen.width() - 240),
+                "y": min(cursor.y() + offset, screen.height() - 200),
+                "w": 440, "h": 477, "z": "normal", "opacity": settings["opacity"], "color": settings["color"],
+                "visible": True, "editedAt": _now(), "lines": [ops.blank("todo")]}
+        self.data["notes"].append(note)
+        window = self._open(note, transparent=animate)
+        if animate:
+            self.motion.change(window, True, duration=motion.NOTE_LOCAL, first_show=True)
+            platform.activate(window)
+        else:
+            window.reveal()
+        window.editors[0].setFocus()
+        self.schedule_save()
+        return window
+
+    def animate_note(self, window, visible):
+        self.motion.change(window, visible, duration=motion.NOTE_SINGLE, temporary_raise=visible)
+        if visible:
+            platform.activate(window)
+        self.schedule_save()
+
+    def show_all(self, *, animate=False):
+        if animate:
+            self.motion.change_all(self.notes.values(), True, temporary_raise=True)
+        else:
+            for window in self.notes.values():
+                window.reveal(temporary_raise=True)
+        if self.notes:
+            platform.activate(next(reversed(self.notes.values())))
+        self.schedule_save()
+
+    def hide_all(self):
+        self.motion.change_all(self.notes.values(), False)
+        self.schedule_save()
+
+    def set_opacity(self, percent):
+        self.motion.finish_all()
+        value = min(100, max(50, 10 * round(percent / 10))) / 100
+        self.data["settings"]["opacity"] = value
+        for window in self.notes.values():
+            window.note["opacity"] = value
+            if not window.resizing:
+                window.setWindowOpacity(value)
+        self.schedule_save()
+
+    # ---- 归档与删除 ----
+    def _store_history(self, change):
+        """先把改动写盘，成功后才更新内存；失败时内容原样保留。"""
+        candidate = deepcopy(self.data)
+        change(candidate)
+        try:
+            storage.save_data(candidate)
+        except Exception as error:
+            MessageBox.ask("保存失败", f"内容尚未移动，请重试。\n{error}")
+            return False
+        for key in ("archives", "deletedNotes"):
+            self.data[key] = candidate[key]
+        # 保留打开窗口引用的便签对象。
+        current = {note["id"]: note for note in self.data["notes"]}
+        for note in candidate["notes"]:
+            current.setdefault(note["id"], note).update(note)
+        self.data["notes"][:] = [current[note["id"]] for note in candidate["notes"]]
+        return True
+
+    def archive_done(self, window):
+        keys = ("lines", "lines2") if window.note.get("twoColumn") else ("lines",)
+        done = [{"col": column, "index": i, "line": deepcopy(line)} for column, key in enumerate(keys)
+                for i, line in enumerate(window.note[key]) if line["type"] == "todo" and line["checked"]]
+        if not done or window.composing:
+            return
+
+        def change(data):
+            note = next(n for n in data["notes"] if n["id"] == window.note["id"])
+            data["archives"].append({
+                "id": str(uuid.uuid4()), "noteId": note["id"], "title": note.get("title", ""),
+                "editedAt": note.get("editedAt", ""), "clearedAt": _now("seconds"),
+                "emptied": len(done) == sum(len(note[key]) for key in keys), "items": done})
+            for key in keys:
+                note[key] = [line for line in note[key]
+                             if not (line["type"] == "todo" and line["checked"])] or [ops.blank()]
+        if self._store_history(change):
+            window.reload()
+
+    def remove_note(self, window):
+        self.motion.finish(window)
+        identity, settings = window.note["id"], self.data["settings"]
+        order = settings.get("sideDockOrder", [])
+        remaining = [key for key in order if key != identity] if isinstance(order, list) else order
+
+        def change(data):
+            note = next(n for n in data["notes"] if n["id"] == identity)
+            note["deletedAt"] = _now("seconds")
+            data["deletedNotes"].append(note)
+            data["notes"].remove(note)
+            if remaining != order:
+                data["settings"]["sideDockOrder"] = remaining
+        if self._store_history(change):
+            if remaining != order:
+                settings["sideDockOrder"] = remaining
+            del self.notes[identity]
+            window.hide()
+            window.deleteLater()
+
+    # ---- 托盘与快捷键 ----
+    def hotkey_text(self, action):
+        return hotkeys.text(self.data["settings"], action)
+
+    def _hotkey_pressed(self, action):
+        {"new": lambda: self.new_note(animate=True), "hide": self.hide_all,
+         "show": lambda: self.show_all(animate=True)}[action]()
+
+    def _start_tray(self):
+        self._menu = QMenu()
+        for label, action in (("新建便签", "new"), ("显示所有便签", "show"), ("隐藏所有便签", "hide")):
+            item = QAction(f"{label}  {self.hotkey_text(action)}", self._menu)
+            item.triggered.connect(lambda _checked=False, name=action: self._hotkey_pressed(name))
+            self._menu.addAction(item)
+        self._menu.addSeparator()
+        self._menu.addAction("退出", self.quit)
+        self.tray = QSystemTrayIcon(app_icon(), self)
+        self.tray.setToolTip("z-note 便签")
+        self.tray.setContextMenu(self._menu)
+        self.tray.show()
+
+    # ---- 保存与退出 ----
+    def schedule_save(self):
+        self._save.start()
+
+    def save_now(self):
+        self._save.stop()
+        try:
+            storage.save_data(self.data)
+        except Exception:
+            pass    # 磁盘暂时不可写时保留内存内容，下次改动再存
+
+    def quit(self):
+        self.motion.finish_all()
+        for window in self.notes.values():
+            window.settle()
+        self.save_now()
+        self._guard.stop()
+        self._hotkeys.stop()
+        self.tray.hide()
+        QApplication.quit()

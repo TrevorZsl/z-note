@@ -7,14 +7,15 @@ from bisect import bisect_right
 import json
 import time
 
-from PySide6.QtCore import QMimeData, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QFontMetricsF, QGuiApplication,
                            QKeySequence, QLinearGradient, QPainter, QPen, QTextLayout,
                            QTextOption)
 from PySide6.QtWidgets import QApplication, QWidget
 
+from . import hotkeys
 from . import lines as ops
-from . import motion
+from . import motion, platform
 
 BACKGROUND, TEXT = QColor("#FFFFFF"), QColor("#2B2F36")
 SELECTION, STRIKE = QColor("#DCE7F3"), QColor("#505761")
@@ -237,13 +238,88 @@ class Row:
         return from_utf16(self.text, move(index))
 
 
+class Columns:
+    """一张便签各栏共用的撤销历史和拖动状态。"""
+
+    def __init__(self):
+        self.editors = []
+        self.drag = None
+        self.card = None    # 跨栏拖动时盖在各栏上面的卡片
+        self.reset()
+
+    def _state(self, editor):
+        return ([ops.snapshot(e.lines) for e in self.editors], [e.caret for e in self.editors],
+                self.editors.index(editor) if editor else 0)
+
+    def reset(self):
+        self._history, self._redo = [self._state(None)], []
+
+    def remember(self, editor):
+        state = self._state(editor)
+        if self._history[-1][0] != state[0]:
+            self._history.append(state)
+            self._redo.clear()
+        else:
+            self._history[-1] = state
+
+    def last_lines(self, editor):
+        return self._history[-1][0][self.editors.index(editor)]
+
+    def undo(self, editor, redo=False):
+        if any(e.composing for e in self.editors):
+            return
+        for e in self.editors:
+            e.cancel_drag()
+        self.remember(editor)
+        if redo:
+            if not self._redo:
+                return
+            self._history.append(self._redo.pop())
+        else:
+            if len(self._history) < 2:
+                return
+            self._redo.append(self._history.pop())
+        columns, carets, active = self._history[-1]
+        for e, lines, caret in zip(self.editors, columns, carets):
+            e.reload(ops.snapshot(lines), caret)
+        editor = self.editors[active]
+        editor.setFocus()
+        editor.see_caret()
+        editor.edited.emit()
+
+
+class DragCard(QWidget):
+    """双栏拖动时跟随指针的卡片，可以越过两栏之间的空隙。"""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def place(self, editor, row, line, x, y):
+        """x、y 是卡片在窗口内的位置；上下超出目标栏的部分不显示。"""
+        self._content = editor, row, line, y - editor.y()
+        top = max(editor.y(), y)
+        bottom = min(editor.y() + editor.height(), y + row.height)
+        self.setVisible(bottom > top)
+        self.setGeometry(x, top, editor.width(), max(0, bottom - top))
+        self.raise_()
+        self.update()
+
+    def paintEvent(self, event):
+        editor, row, line, y = self._content
+        painter = QPainter(self)
+        painter.translate(0, editor.y() - self.y())
+        editor.paint_card(painter, row, line, y)
+
+
 class NoteEditor(QWidget):
     edited = Signal()           # 内容有变，需要更新状态并保存
     scrolled = Signal()         # 滚动位置或内容高度有变
     revealed = Signal()         # 用户滚动，滑块应当出现
     opacity_wheel = Signal(int)
+    menu_requested = Signal(QPoint, list)   # 右键：(屏幕位置, [(文字, 操作)])
 
-    def __init__(self, note, key, style, parent=None, *, animations=lambda: True):
+    def __init__(self, note, key, style, parent=None, *, animations=lambda: True, columns=None):
         super().__init__(parent)
         self.note, self.key, self.style_ = note, key, style
         self._animations = animations
@@ -252,7 +328,8 @@ class NoteEditor(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.IBeamCursor)
-        self.convert_shortcut = QKeySequence("Ctrl+Shift+L")
+        self._cursor_shape = Qt.CursorShape.IBeamCursor
+        self.convert_hotkey = lambda: "Ctrl+Shift+L"
         self.caret, self.selection = (0, 0), None
         self._anchor = (0, 0)
         self._rows, self._tops, self._cache = [], [0], {}
@@ -260,7 +337,6 @@ class NoteEditor(QWidget):
         self.scroll = 0
         self._preedit = None    # 组词中：dict(text, cursor, backup)
         self._removal = None
-        self._drag = None
         self._hover_row = None
         self._press = None      # 拖选：dict(mode, x, pos, after, moved)
         self._pointer = QPointF()
@@ -275,10 +351,17 @@ class NoteEditor(QWidget):
         self._drag_timer = self._timer(30, self._drag_tick)
         if not self.lines:
             self.lines = [ops.blank()]
-        self._history, self._redo = [(ops.snapshot(self.lines), self.caret)], []
+        self.columns = columns or Columns()
+        self.columns.editors.append(self)
+        self.columns.reset()
 
     def _timer(self, interval, callback):
         return QTimer(self, interval=interval, timerType=Qt.TimerType.PreciseTimer, timeout=callback)
+
+    def teardown(self):
+        self.columns.editors.remove(self)
+        self.hide()
+        self.deleteLater()
 
     # ---- 数据 ----
     @property
@@ -288,6 +371,16 @@ class NoteEditor(QWidget):
     @lines.setter
     def lines(self, value):
         self.note[self.key] = value
+
+    @property
+    def _drag(self):
+        """从本栏发起的拖动。"""
+        drag = self.columns.drag
+        return drag if drag and drag["owner"] is self else None
+
+    @property
+    def is_empty_column(self):
+        return self.lines == [ops.blank("todo")]
 
     @property
     def composing(self):
@@ -461,24 +554,29 @@ class NoteEditor(QWidget):
             self.scrolled.emit()
 
     # ---- 编辑 ----
-    def _remember(self):
-        state = ops.snapshot(self.lines), self.caret
-        if self._history[-1][0] != state[0]:
-            self._history.append(state)
-            self._redo.clear()
-        else:
-            self._history[-1] = state
+    def reload(self, lines=None, caret=None):
+        """整份换上 lines 重新排版，不写入历史。"""
+        self.finish_removal()
+        self.stop_wheel()
+        if lines is not None:
+            self.lines = lines
+        row, col = caret or self.caret
+        row = min(row, len(self.lines) - 1)
+        self.caret, self.selection = (row, min(col, len(self.lines[row]["text"]))), None
+        self._hover_row = None
+        self._relayout()
+        self._restart_blink()
 
     def _commit(self, caret, removed=None, selection=None, *, see=True):
         """一次编辑改完 lines 后统一收尾。removed 是 (top, bottom, survivors)：
         旧的第 top..bottom 行收起，其中前 survivors 行仍在。"""
         self.finish_removal()
-        old_lines, old_tops, old_scroll = self._history[-1][0], self._tops, self.scroll
+        old_lines, old_tops, old_scroll = self.columns.last_lines(self), self._tops, self.scroll
         self.caret, self.selection = caret, selection
         self._relayout()
         if removed:
             self._begin_removal(removed, old_lines, old_tops, old_scroll)
-        self._remember()
+        self.columns.remember(self)
         self._restart_blink()
         self.edited.emit()
         if see:
@@ -529,8 +627,7 @@ class NoteEditor(QWidget):
 
     def toggle_line_type(self):
         rows = ops.conversion_rows(self.caret, self.selection)
-        ops.convert_rows(self.lines, rows, ops.conversion_target(self.lines, rows))
-        self._commit(self.caret, selection=self.selection)
+        self.convert_rows(rows, ops.conversion_target(self.lines, rows))
 
     def toggle_done(self, row):
         self.lines[row]["checked"] = not self.lines[row]["checked"]
@@ -541,20 +638,38 @@ class NoteEditor(QWidget):
         self.setFocus()
 
     def undo(self, redo=False):
-        if self.composing:
+        self.columns.undo(self, redo)
+
+    def convert_rows(self, rows, kind):
+        ops.convert_rows(self.lines, rows, kind)
+        self._commit(self.caret, selection=self.selection)
+        self.setFocus()
+
+    def open_menu(self, point):
+        """右键菜单的各项；point 是本栏内的位置。"""
+        if self.composing or self.columns.drag:
             return
-        if redo:
-            if not self._redo:
-                return
-            state = self._redo.pop()
-            self._history.append(state)
+        self.setFocus()
+        row = self._row_at(point.y() + self.scroll)
+        if not self.selection or row not in ops.conversion_rows(self.caret, self.selection):
+            self.selection = None
+            self.caret = self.position_at(point.x(), point.y() + self.scroll)
+            self.update()
+        rows = ops.conversion_rows(self.caret, self.selection)
+        target = ops.conversion_target(self.lines, rows)
+        label = "转为文字" if target == "text" else "转为待办"
+        if len(rows) > 1:
+            label = f"全部{label}（{len(rows)} 行）"
+        if self.selection:
+            whole = ops.whole_rows(self.lines, self.selection)
+            remove = (f"删除 {whole[1] - whole[0] + 1} 行" if whole else "删除选中内容",
+                      lambda: self.delete(forward=True))
         else:
-            if len(self._history) < 2:
-                return
-            self._redo.append(self._history.pop())
-            state = self._history[-1]
-        self.lines = ops.snapshot(state[0])
-        self._commit(state[1])
+            remove = "删除此行", lambda: self._commit(*ops.delete_line(self.lines, row))
+        self.menu_requested.emit(self.mapToGlobal(point.toPoint()), [
+            (label, lambda: self.convert_rows(rows, target)),
+            ("在下方插入新行", lambda: self._commit(ops.insert_line(self.lines, row))),
+            remove])
 
     def copy(self, *, cut=False):
         rows = ops.whole_rows(self.lines, self.selection) if cut else None
@@ -767,7 +882,7 @@ class NoteEditor(QWidget):
             if key == Key.Key_Escape:
                 self.cancel_drag()
             return
-        if QKeySequence(event.keyCombination()) == self.convert_shortcut:
+        if hotkeys.matches(event, self.convert_hotkey()):
             self.toggle_line_type()
         elif event.matches(Standard.Copy):
             self.copy()
@@ -916,8 +1031,9 @@ class NoteEditor(QWidget):
             shape = Qt.CursorShape.PointingHandCursor
         else:
             shape = Qt.CursorShape.IBeamCursor
-        if self.cursor().shape() != shape:
-            self.setCursor(shape)
+        if self._cursor_shape != shape:
+            self._cursor_shape = shape
+            self.setCursor(platform.drag_cursor(shape) if shape == Qt.CursorShape.SizeAllCursor else shape)
 
     def leaveEvent(self, event):
         if self._drag is None and self._hover_row is not None:
@@ -925,6 +1041,9 @@ class NoteEditor(QWidget):
             self.update()
 
     def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton and self._rows:
+            self.open_menu(event.position())
+            return
         if event.button() != Qt.MouseButton.LeftButton or not self._rows:
             event.ignore()
             return
@@ -1052,14 +1171,18 @@ class NoteEditor(QWidget):
 
     # ---- 拖动排序 ----
     def _drag_press(self, point):
-        if self.composing:
+        if any(editor.composing for editor in self.columns.editors):
             return
-        self.finish_removal()
-        self.stop_wheel()
+        for editor in self.columns.editors:
+            editor.finish_removal()
+            editor.stop_wheel()
         source = self._hover_row
         self._pointer = point
-        self._drag = {"source": source, "target": source, "press": point, "active": False,
-                      "offset": point.y() + self.scroll - self._row_top(source), "scroll": self.scroll}
+        self.columns.drag = {
+            "owner": self, "source": source, "destination": self, "target": source, "press": point,
+            "active": False, "offset": point.y() + self.scroll - self._row_top(source),
+            "rows": {self: self._rows[source]},
+            "scrolls": {editor: editor.scroll for editor in self.columns.editors}}
 
     def _drag_motion(self):
         drag = self._drag
@@ -1072,59 +1195,120 @@ class NoteEditor(QWidget):
             self._drag_tick()
         self._drag_target()
 
+    def _drag_hovered(self):
+        """指针所在的栏；都不在时为 None。"""
+        point = self.mapToGlobal(self._pointer)
+        return next((editor for editor in self.columns.editors
+                     if editor.rect().contains(editor.mapFromGlobal(point).toPoint())), None)
+
     def _drag_tick(self):
-        y, height = self._pointer.y(), self.height()
-        edge = min(36, height // 4)
-        inside = 0 <= self._pointer.x() < self.width() and 0 <= y < height
-        step = (-8 if y < edge else 8 if y > height - edge else 0) if inside else 0
-        if step and self.set_scroll(self.scroll + step):
-            self.revealed.emit()
+        editor = self._drag_hovered()
+        if editor is not None:
+            y, height = editor.mapFromGlobal(self.mapToGlobal(self._pointer)).y(), editor.height()
+            edge = min(36, height // 4)
+            step = -8 if y < edge else 8 if y > height - edge else 0
+            if step and editor.set_scroll(editor.scroll + step):
+                editor.revealed.emit()
         self._drag_target()
+
+    def _drag_row(self, editor):
+        """被拖的行按目标栏宽度排版。"""
+        rows, line = self._drag["rows"], self.lines[self._drag["source"]]
+        if editor not in rows:
+            rows[editor] = Row(editor.style_, line["text"], line["type"] == "todo", editor.width())
+        return rows[editor]
 
     def _drag_target(self):
         """目标使用当前预览布局的中点；源占位保留在布局中，避免在边界抖动。"""
-        drag, pointer = self._drag, self._pointer.y()
-        order = self._drag_order()
-        y = BODY_PAD_Y - self.scroll
-        target = len(order) - 1
-        for slot, index in enumerate(order):
-            height = self._rows[index].height
-            if pointer < y:
-                target = slot
-                break
-            if pointer < y + height:
-                if index == drag["source"]:
-                    target = drag["target"]
-                else:
-                    boundary = slot + (pointer >= y + height / 2)
-                    target = boundary - (drag["target"] < boundary)
-                break
-            y += height
-        drag["target"] = max(0, min(len(order) - 1, target))
-        self.update()
-
-    def _drag_order(self):
         drag = self._drag
-        order = [i for i in range(len(self.lines)) if i != drag["source"]]
-        order.insert(drag["target"], drag["source"])
-        return order
+        two = len(self.columns.editors) > 1
+        destination = self._drag_hovered() if two else self
+        if destination is not None:
+            pointer = destination.mapFromGlobal(self.mapToGlobal(self._pointer)).y()
+            previous = drag["target"] if destination is drag["destination"] else 0
+            order = destination._drag_others()
+            previous = min(len(order), previous)
+            order.insert(previous, None)
+            y = BODY_PAD_Y - destination.scroll
+            target = len(order) - 1
+            for slot, index in enumerate(order):
+                height = (self._drag_row(destination) if index is None else destination._rows[index]).height
+                if pointer < y:
+                    target = slot
+                    break
+                if pointer < y + height:
+                    boundary = slot + (pointer >= y + height / 2)
+                    target = previous if index is None else boundary - (previous < boundary)
+                    break
+                y += height
+            if destination is not self and pointer >= BODY_PAD_Y - destination.scroll + sum(
+                    destination._rows[i].height for i in order if i is not None):
+                target = len(order) - 1  # 占位行会把末尾撑到指针下面，按原有内容判断才放得到最后
+            drag["target"] = max(0, min(len(order) - 1, target))
+        drag["destination"] = destination
+        if two:
+            self._place_card()
+        for editor in self.columns.editors:
+            editor.update()
+
+    def _place_card(self):
+        drag = self._drag
+        editor = drag["destination"] or self
+        row = self._drag_row(editor)
+        point = self.window().mapFromGlobal(self.mapToGlobal(self._pointer))
+        if self.columns.card is None:
+            self.columns.card = DragCard(self.parentWidget())
+        self.columns.card.place(
+            editor, row, self.lines[drag["source"]],
+            round(point.x() - drag["press"].x() * editor.width() / self.width()),
+            round(point.y() - drag["offset"] * row.height / self._rows[drag["source"]].height))
+
+    def _drag_others(self):
+        """预览里除被拖行以外的行号；空栏的占位待办会被拖来的行取代。"""
+        drag = self.columns.drag
+        if drag["owner"] is self:
+            return [i for i in range(len(self.lines)) if i != drag["source"]]
+        return [] if self.is_empty_column else list(range(len(self.lines)))
 
     def _drag_release(self):
         drag = self._drag
-        inside = self.rect().contains(self._pointer.toPoint())
-        commit = inside and drag["active"] and drag["source"] != drag["target"]
+        destination = self._drag_hovered() if drag["active"] else None
+        if destination is not None:
+            self._drag_target()
+        commit = destination is not None and (destination is not self or drag["source"] != drag["target"])
         self.cancel_drag(restore=not commit)
-        if commit:
-            self._commit(ops.move_row(self.lines, drag["source"], drag["target"], self.caret), see=False)
+        if not commit:
+            return
+        source, target = drag["source"], drag["target"]
+        if destination is self:
+            self._commit(ops.move_row(self.lines, source, target, self.caret),
+                         see=len(self.columns.editors) > 1)
+            return
+        row, col = self.caret
+        if destination.is_empty_column:
+            destination.lines = []
+        destination.lines.insert(target, self.lines.pop(source))
+        if not self.lines:
+            self.lines = [ops.blank("todo")]
+        self.reload(caret=(row - (row > source), 0 if row == source else col))
+        destination.reload(caret=(target, 0))
+        destination.columns.remember(destination)
+        destination.setFocus()
+        destination.see_caret()
+        destination.edited.emit()
 
     def cancel_drag(self, *, restore=True):
-        drag, self._drag = self._drag, None
+        drag = self._drag
         if drag is None:
             return
+        self.columns.drag = None
         self._drag_timer.stop()
-        if restore:
-            self.set_scroll(drag["scroll"])
-        self.update()
+        if self.columns.card is not None:
+            self.columns.card.hide()
+        for editor, scroll in drag["scrolls"].items():
+            if restore:
+                editor.set_scroll(scroll)
+            editor.update()
 
     # ---- 绘制 ----
     def paintEvent(self, event):
@@ -1132,15 +1316,15 @@ class NoteEditor(QWidget):
         painter.fillRect(self.rect(), BACKGROUND)
         if not self._rows:
             return
-        if self._drag is not None and self._drag["active"]:
-            self._paint_drag(painter)
+        if self.columns.drag and self.columns.drag["active"]:
+            self._paint_drag(painter, self.columns.drag)
         else:
             first = self._row_at(self.scroll)
             last = self._row_at(self.scroll + self.height())
             self._paint_selection(painter, first, last)
             self._paint_ghosts(painter)
             for index in range(first, last + 1):
-                self._paint_row(painter, index, self._row_top(index) - self.scroll)
+                self._paint_row(painter, self._rows[index], self.lines[index], self._row_top(index) - self.scroll)
             self._paint_preedit(painter)
             if self._hover_row is not None and self._hover_row < len(self._rows):
                 self._paint_handle(painter, self.width() - 31, self._handle_y())
@@ -1149,8 +1333,7 @@ class NoteEditor(QWidget):
                 painter.fillRect(QRectF(round(x) - 1, y - self.scroll, CARET_WIDTH, height), TEXT)
         self._paint_fades(painter)
 
-    def _paint_row(self, painter, index, y, color=TEXT, strike=STRIKE):
-        row, line = self._rows[index], self.lines[index]
+    def _paint_row(self, painter, row, line, y, color=TEXT, strike=STRIKE):
         style = self.style_
         if row.todo:
             size = style.check_size
@@ -1257,25 +1440,35 @@ class NoteEditor(QWidget):
             inset, inset, -inset, -inset), radius, radius)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
 
-    def _paint_drag(self, painter):
-        drag, width = self._drag, self.width()
+    def _paint_drag(self, painter, drag):
+        owner, width = drag["owner"], self.width()
         muted = mix(BACKGROUND, TEXT, .25)
+        if drag["destination"] is self:
+            order = self._drag_others()
+            order.insert(drag["target"], None)
+        else:
+            order = [None if self is owner and i == drag["source"] else i for i in range(len(self.lines))]
         y = BODY_PAD_Y - self.scroll
-        for index in self._drag_order():
-            height = self._rows[index].height
-            if y < self.height() and y + height > 0:
-                source = index == drag["source"]
-                if source:
-                    self._card(painter, 5, y + 2, width - 5, y + height - 2, height, 9,
+        for index in order:
+            held = index is None
+            row = owner._drag_row(self) if held else self._rows[index]
+            line = owner.lines[drag["source"]] if held else self.lines[index]
+            if y < self.height() and y + row.height > 0:
+                if held:
+                    self._card(painter, 5, y + 2, width - 5, y + row.height - 2, row.height, 9,
                                mix(BACKGROUND, "#B6C4D7", .22))
-                self._paint_row(painter, index, y, muted if source else TEXT, muted if source else STRIKE)
-                self._paint_handle(painter, width - 43, y + height / 2)
-            y += height
-        height = self._rows[drag["source"]].height
-        y = round(self._pointer.y() - drag["offset"])
+                self._paint_row(painter, row, line, y, muted if held else TEXT, muted if held else STRIKE)
+                self._paint_handle(painter, width - 43, y + row.height / 2)
+            y += row.height
+        if len(self.columns.editors) == 1:
+            self.paint_card(painter, self._rows[drag["source"]], self.lines[drag["source"]],
+                            round(self._pointer.y() - drag["offset"]))
+
+    def paint_card(self, painter, row, line, y):
+        width, height = self.width(), row.height
         self._card(painter, 6, y + 5, width - 4, y + height, height, 10, mix(BACKGROUND, "#677588", .18))
         self._card(painter, 3, y + 1, width - 7, y + height - 4, height, 10, BACKGROUND, "#AAB7C8")
-        self._paint_row(painter, drag["source"], y)
+        self._paint_row(painter, row, line, y)
         self._paint_handle(painter, width - 43, y + height / 2)
 
     def _paint_fades(self, painter):

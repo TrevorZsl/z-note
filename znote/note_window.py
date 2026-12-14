@@ -1,10 +1,15 @@
-"""便签窗口：工具栏、正文、底栏和四边八向拉伸。"""
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
-from PySide6.QtWidgets import QWidget
+"""便签窗口：工具栏、标题、正文各栏、底栏和四边八向拉伸。"""
+from datetime import datetime
+import json
 
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPalette, QPen
+from PySide6.QtWidgets import QLineEdit, QWidget
+
+from . import lines as ops
 from . import platform
-from .editor import NoteEditor
+from .editor import LINES_MIME, Columns, NoteEditor
+from .popups import ContextMenu, Tooltip
 from .widgets import ToolButton, VerticalThumb, load_icon
 
 BACKGROUND, BORDER = QColor("#FFFFFF"), QColor("#DFE2E6")
@@ -12,20 +17,92 @@ RADIUS = 20
 EDGE = 7              # 窗口边缘可拖拽调大小的宽度
 CORNER = RADIUS + 4   # 四角斜向拉伸热区
 INSET = RADIUS + 4
-MIN_WIDTH, MIN_HEIGHT = 280, 230
+COLUMN_GAP = 14
+MIN_WIDTH, MIN_TWO_COLUMN_WIDTH, MIN_HEIGHT = 280, 520, 230
+END = (1 << 30, 1 << 30)    # 光标放到正文末尾，由编辑器收到有效范围
+
+
+class _TitleEdit(QLineEdit):
+    """标题输入框；组词中的拼音也算进宽度。"""
+
+    def __init__(self, chip):
+        super().__init__(chip.note.get("title", ""), chip)
+        self.preedit = ""
+        self.setFrame(False)
+        self.setFont(chip.font())
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        palette = self.palette()
+        for role, color in ((QPalette.ColorRole.Base, "#FFFFFF"), (QPalette.ColorRole.Text, "#1F2328"),
+                            (QPalette.ColorRole.Highlight, "#E2E8F0"),
+                            (QPalette.ColorRole.HighlightedText, "#1F2328")):
+            palette.setColor(role, QColor(color))
+        self.setPalette(palette)
+        self.textChanged.connect(chip.refit)
+
+    def inputMethodEvent(self, event):
+        self.preedit = event.preeditString()
+        super().inputMethodEvent(event)
+        self.parent().refit()
+
+    def contextMenuEvent(self, event):
+        event.accept()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Escape):
+            self.parent().commit()
+        else:
+            super().keyPressEvent(event)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.parent().commit()
 
 
 class TitleChip(QWidget):
-    def __init__(self, note, font, parent):
+    """标题胶囊：点击原地改名，回车、Esc 或点到别处保存。"""
+
+    def __init__(self, note, font, changed, parent):
         super().__init__(parent)
-        self.note = note
+        self.note, self._changed = note, changed
+        self.edit = None
+        self._maximum = 22
         self.setFont(font)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        Tooltip(self, lambda: None if self.edit else "点击修改标题")
 
     def fit(self, maximum):
+        self._maximum = maximum
+        self.refit()
+
+    def refit(self):
         metrics = QFontMetrics(self.font())
-        text = self.note.get("title") or "无标题"
-        self.resize(min(maximum, max(44, metrics.horizontalAdvance(text) + 36)), max(28, metrics.height() + 12))
+        text = (self.edit.text() + self.edit.preedit) if self.edit else self.note.get("title")
+        width = min(self._maximum, max(44, metrics.horizontalAdvance(text or "无标题") + 36))
+        self.resize(width, max(28, metrics.height() + 12))
+        if self.edit:
+            self.edit.setGeometry(14, 5, max(20, width - 28), self.height() - 10)
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton or self.edit:
+            return
+        Tooltip.hide()
+        self.window().activateWindow()
+        self.edit = _TitleEdit(self)
+        self.refit()
+        self.edit.show()
+        self.edit.setFocus()
+        self.edit.selectAll()
+
+    def commit(self):
+        if self.edit is None:
+            return
+        edit, self.edit = self.edit, None
+        self.note["title"] = edit.text().strip()
+        edit.hide()
+        edit.deleteLater()
+        self.refit()
+        self._changed()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -34,6 +111,8 @@ class TitleChip(QWidget):
         painter.setBrush(BACKGROUND)
         radius = min(11, self.height() // 2)
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), radius, radius)
+        if self.edit:
+            return
         title = self.note.get("title", "")
         text = title or "无标题"
         metrics = QFontMetrics(self.font())
@@ -73,13 +152,57 @@ class AddPill(QWidget):
         painter.drawPixmap(QPoint(round((width - 26) / 2), round((height - 26) / 2)), self._icon)
 
 
+class ClearLabel(QWidget):
+    def __init__(self, font, clicked, parent):
+        super().__init__(parent)
+        self._clicked = clicked
+        self.text, self.enabled_look = "清除已完成", False
+        self.setFont(font)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def enterEvent(self, event):
+        self.update()
+
+    leaveEvent = enterEvent
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._clicked()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(QColor("#454B52" if self.underMouse() else "#6F7780" if self.enabled_look else "#A9AFB6"))
+        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.text)
+
+
+class Divider(QWidget):
+    def paintEvent(self, event):
+        if self.height() <= 48:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#C9CED5"))
+        painter.drawRoundedRect(QRectF(5, 14, 4, self.height() - 28), 2, 2)
+
+
 class NoteWindow(QWidget):
-    def __init__(self, note, style, *, changed=lambda: None, close=None):
+    """app 提供保存、新建、删除、归档、显隐和快捷键文字。"""
+
+    def __init__(self, app, note, style, *, transparent=False):
         super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
-        self.note, self._changed = note, changed
+        self.app, self.note, self.style_ = app, note, style
+        self.note["color"] = "白"
+        self.temporarily_raised = False
+        self._grab = None   # 拖动或拉伸：(起始矩形, 起始指针, 边)
+        self._frame = None  # 拉伸期间的显示层
+        self._cursor_shape = None
+        self._reveal_timer = QTimer(self, singleShot=True, timeout=self._end_dock_reveal)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setMouseTracking(True)
         self.setMinimumSize(MIN_WIDTH, MIN_HEIGHT)
-        self.setWindowOpacity(note["opacity"])
+        self.setWindowTitle("z-note")
+        self.setWindowOpacity(0 if transparent else note["opacity"])
 
         title_font = QFont(style.font)
         title_font.setPixelSize(round(10 * style.dpi / 72))
@@ -87,37 +210,228 @@ class NoteWindow(QWidget):
         self._small = QFont(style.font)
         self._small.setPixelSize(round(9 * style.dpi / 72))
 
-        self.buttons = {name: ToolButton(name, self) for name in
-                        ("pin", "arrow-down-to-line", "columns-2", "trash", "plus", "minus")}
-        self.chip = TitleChip(note, title_font, self)
-        self.editor = NoteEditor(note, "lines", style, self, animations=platform.animations_enabled)
-        self.thumb = VerticalThumb(self.editor, self)
-        self.pill = AddPill(self.editor.add_todo, self)
-        self.editor.edited.connect(self._edited)
-        self.editor.scrolled.connect(self.thumb.update)
-        self.editor.revealed.connect(self.thumb.reveal)
-        self.buttons["pin"].set_active(note["z"] == "top")
-        self.buttons["minus"].clicked.connect(close or self.close)
-        self._grab = None   # 拖动或拉伸：(起始矩形, 起始指针, 边)
-        self._frame = None  # 拉伸期间的显示层
+        self.buttons = {}
+        for name, tip, action in (
+                ("pin", lambda: "取消置顶" if note["z"] == "top" else "置顶", lambda: self.toggle_z("top")),
+                ("arrow-down-to-line", lambda: "取消置底" if note["z"] == "bottom" else "置底",
+                 lambda: self.toggle_z("bottom")),
+                ("columns-2", lambda: "切回单栏" if note.get("twoColumn") else "切换双栏", self.toggle_columns),
+                ("trash", lambda: "删除便签", lambda: app.remove_note(self)),
+                ("plus", lambda: f"新建便签（{app.hotkey_text('new')}）", lambda: app.new_note(animate=True)),
+                ("minus", lambda: "隐藏这张便签", lambda: app.animate_note(self, False))):
+            button = self.buttons[name] = ToolButton(name, self)
+            button.clicked.connect(action)
+            Tooltip(button, tip)
+        self.chip = TitleChip(note, title_font, self._touched, self)
+        self.columns = Columns()
+        self.editors, self.thumbs = [], []
+        self.divider = Divider(self)
+        self.pill = AddPill(self._add_todo, self)
+        Tooltip(self.pill, lambda: "添加待办")
+        self.clear = ClearLabel(self._small, lambda: app.archive_done(self), self)
+        self._add_column("lines")
+        if note.get("twoColumn"):
+            note.setdefault("lines2", [ops.blank("todo")])
+            self._add_column("lines2")
 
         platform.prepare_window(self)
+        platform.apply_z(self)
         self.setGeometry(note["x"], note["y"], note["w"], note["h"])
+        self._update_state()
 
+    # ---- 各栏 ----
+    @property
+    def editor(self):
+        """有焦点的一栏，都没有时为左栏。"""
+        return next((editor for editor in self.editors if editor.hasFocus()), self.editors[0])
+
+    @property
+    def composing(self):
+        return any(editor.composing for editor in self.editors)
+
+    @property
+    def grabbed(self):
+        return self._grab is not None
+
+    @property
+    def resizing(self):
+        return self._frame is not None
+
+    def _add_column(self, key):
+        editor = NoteEditor(self.note, key, self.style_, self, animations=platform.animations_enabled,
+                            columns=self.columns)
+        editor.convert_hotkey = lambda: self.app.hotkey_text("convert")
+        thumb = VerticalThumb(editor, self)
+        editor.edited.connect(self._edited)
+        editor.scrolled.connect(thumb.update)
+        editor.revealed.connect(thumb.reveal)
+        editor.opacity_wheel.connect(lambda step: self.app.set_opacity(
+            round(self.app.data["settings"]["opacity"] * 100) + 10 * step))
+        editor.menu_requested.connect(self._open_menu)
+        self.editors.append(editor)
+        self.thumbs.append(thumb)
+        editor.show()
+        thumb.show()
+
+    def _add_todo(self):
+        self.activateWindow()
+        self.editor.add_todo()
+
+    def _open_menu(self, position, actions):
+        ContextMenu(position, [*actions, ("复制全部内容", self.copy_all)],
+                    {0: self.app.hotkey_text("convert")}, self)
+
+    def copy_all(self):
+        """整张便签（含右栏）复制成纯文字，贴到别的便签时仍能认出待办。"""
+        lines = [{key: line[key] for key in ("type", "text", "checked")}
+                 for editor in self.editors for line in editor.lines]
+        if not any(line["text"] for line in lines):
+            return  # 空便签不覆盖剪贴板
+        data = QMimeData()
+        data.setText("\n".join(line["text"] for line in lines))
+        if any(line["type"] == "todo" for line in lines):
+            data.setData(LINES_MIME, json.dumps(lines, ensure_ascii=False).encode())
+        QGuiApplication.clipboard().setMimeData(data)
+
+    def toggle_columns(self):
+        if self.composing:
+            return
+        self.app.motion.finish(self)
+        if not self.note.get("visible", True):
+            return
+        for editor in self.editors:
+            editor.cancel_drag()
+            editor.finish_removal()
+        rect, target = self.geometry(), self.geometry()
+        # 换栏和改宽在显示层里一次完成，中间状态不露出来。
+        frame = platform.ResizeFrame(self)
+        note = self.note
+        try:
+            if note.get("twoColumn"):
+                # 单独的空待办仅作空栏占位；其余内容及空行保留归属，参与往返还原。
+                if not self.editors[1].is_empty_column:
+                    note["lines"] += [dict(line, mergedColumn=1) for line in note["lines2"]]
+                note["twoColumn"] = False
+                note.pop("lines2", None)
+                self.editors.pop().teardown()
+                self.thumbs.pop().deleteLater()
+                # 旧双栏数据未记录原宽度，按旧版扩宽比例还原。
+                note["w"] = note.pop("singleColumnWidth", max(MIN_WIDTH, round(rect.width() / 1.8)))
+                target.setWidth(note["w"])
+            else:
+                note["singleColumnWidth"] = rect.width()
+                right = [dict(line) for line in note["lines"] if line.get("mergedColumn") == 1]
+                note["lines"] = [line for line in note["lines"] if line.get("mergedColumn") != 1] or [ops.blank()]
+                for line in right:
+                    line.pop("mergedColumn")
+                note["twoColumn"] = True
+                note["lines2"] = right or [ops.blank("todo")]
+                self._add_column("lines2")
+                # 自动适度加宽，加宽后整体保持在工作区内。
+                screen = QGuiApplication.primaryScreen().geometry().width()
+                width = min(max(MIN_TWO_COLUMN_WIDTH, round(rect.width() * 1.3)), screen - 24)
+                if width > rect.width():
+                    note["w"], note["x"] = width, min(rect.x(), max(0, screen - width))
+                    target = QRect(note["x"], rect.y(), width, rect.height())
+            self.editors[0].reload(caret=END)
+            self.columns.reset()
+            self.setGeometry(target)
+            self._layout()
+            self._update_state()
+            frame.show_frame(target)
+        finally:
+            frame.finish()
+        self._touched()
+
+    # ---- 状态 ----
+    def _touched(self):
+        self.note["editedAt"] = datetime.now().isoformat(timespec="microseconds")
+        self.app.schedule_save()
+
+    def _edited(self):
+        self.refresh_status()
+        self._touched()
+
+    def refresh_status(self):
+        self._layout_footer()
+        self.update()
+
+    def _update_state(self):
+        for name, active in (("pin", self.note["z"] == "top"), ("arrow-down-to-line", self.note["z"] == "bottom"),
+                             ("columns-2", bool(self.note.get("twoColumn")))):
+            self.buttons[name].set_active(active)
+
+    def reload(self):
+        """数据被整体换掉后重新显示。"""
+        for editor in self.editors:
+            editor.reload(caret=END)
+        self.columns.remember(self.editors[0])
+        self.refresh_status()
+
+    def _todo_counts(self):
+        todos = [line for editor in self.editors for line in editor.lines if line["type"] == "todo"]
+        return sum(line["checked"] for line in todos), len(todos)
+
+    # ---- 显隐与层级 ----
     def nativeEvent(self, event_type, message):
         if event_type == b"windows_generic_MSG":
-            result = platform.window_message(message)
+            result = platform.window_message(self, message)
             if result is not None:
                 return True, result
         return False, 0
 
-    # ---- 布局 ----
-    def _edited(self):
-        self.update()
-        self._changed()
+    def toggle_z(self, state):
+        self.app.motion.finish(self)
+        self._cancel_dock_reveal()
+        previous = self.note["z"]
+        self.temporarily_raised = False
+        self.note["z"] = "normal" if previous == state else state
+        platform.apply_z(self)
+        if previous == "bottom" and self.note["z"] == "normal":
+            # 置底时窗口可能已经激活，取消后不会再收到激活带来的前移。
+            platform.lift(self)
+        self._update_state()
+        self.app.schedule_save()
 
+    def conceal(self):
+        self.app.motion.finish(self, apply_target=False)
+        self._cancel_dock_reveal()
+        self._cancel_resize()
+        self.temporarily_raised = False
+        self.note["visible"] = False
+        self.hide()
+        self.app.schedule_save()
+
+    def reveal(self, temporary_raise=False):
+        self.app.motion.finish(self, apply_target=False)
+        self._cancel_dock_reveal()
+        bottom = self.note["z"] == "bottom"
+        self.temporarily_raised = temporary_raise and bottom
+        self.note["visible"] = True
+        self.show()
+        front = not bottom or self.temporarily_raised
+        # 先前移到置顶层，再恢复原状态，确保被其他进程覆盖后也能显示到前面。
+        if front:
+            platform.lift(self, topmost=True)
+        platform.apply_z(self)
+        if front:
+            platform.lift(self)
+
+    def _cancel_dock_reveal(self):
+        if self._reveal_timer.isActive():
+            self._reveal_timer.stop()
+            self._end_dock_reveal()
+
+    def _end_dock_reveal(self):
+        self.temporarily_raised = False
+        platform.apply_z(self)
+
+    # ---- 布局 ----
     def resizeEvent(self, event):
-        width, height = self.width(), self.height()
+        self._layout()
+
+    def _layout(self):
+        width = self.width()
         # 左右按钮的位置沿用原来的间距。
         x = INSET + 3
         for name, gap in (("pin", 4), ("arrow-down-to-line", 10)):
@@ -134,46 +448,60 @@ class NoteWindow(QWidget):
         self.buttons["columns-2"].setGeometry(columns, 15, max(0, right - columns), 30)
         toolbar = max(48, self.chip.height())
         self.chip.move(x, 6 + (toolbar - self.chip.height()) // 2)
-        text_y = toolbar + 12
 
-        long_label, done_label = self._footer_texts()
-        metrics = QFontMetrics(self._small)
-        status = metrics.horizontalAdvance(long_label)
+        self._layout_footer()
+        top = toolbar + 12
+        height = max(20, self.pill.y() - 8 - top)
+        available = width - 2 * INSET
+        two = len(self.editors) > 1
+        self.divider.setVisible(two)
+        if not two:
+            self.editors[0].setGeometry(INSET, top, available, height)
+            self.thumbs[0].setGeometry(width - RADIUS - 10, top + 4, 8, max(12, height - 8))
+        else:
+            left = (available - COLUMN_GAP) // 2
+            for i, (editor, thumb) in enumerate(zip(self.editors, self.thumbs)):
+                span = max(1, available - COLUMN_GAP - left) if i else left
+                x = INSET + left + COLUMN_GAP if i else INSET
+                editor.setGeometry(x, top, span, height)
+                # 与分页线两端对齐，滑块不越过分隔线。
+                thumb.setGeometry(x + span - 10, top + 13, 8, max(12, height - 26))
+            self.divider.setGeometry(INSET + left, top, COLUMN_GAP, max(12, height))
+        for thumb in self.thumbs:
+            thumb.raise_()
+
+    def _layout_footer(self):
+        width, height = self.width(), self.height()
+        done, total = self._todo_counts()
+        self._status = f"待办 {done}/{total}" if total else ""
+        measure = QFontMetrics(self._small).horizontalAdvance
+        status = measure(self._status)
         edge = max(12, min(24, round(width * .06)))
         available = width - 2 * edge
-        label = max(status, metrics.horizontalAdvance(done_label))
+        text = "清除已完成"
+        label = max(status, measure(text))
         if available - 2 * label - 20 < 64:
-            label = max(status, metrics.horizontalAdvance("清除完成"))
-        self._short_clear = available - 2 * max(status, metrics.horizontalAdvance("清除已完成")) - 20 < 64
+            text = "清除完成"
+            label = max(status, measure(text))
         gap = min(10, max(6, (available - 2 * label - 36) // 2))
         pill_width = min(112, max(36, available - 2 * label - 2 * gap))
         pill_height = min(max(36, self.chip.height()), pill_width - 4)
-        bar_y = height - 18 - pill_height
-        self.pill.setGeometry((width - pill_width) // 2, bar_y + 8, pill_width, pill_height)
-        body = max(20, bar_y - text_y)
-        self.editor.setGeometry(INSET, text_y, width - 2 * INSET, body)
-        self.thumb.setGeometry(width - RADIUS - 10, text_y + 4, 8, max(12, body - 8))
-        self.thumb.raise_()
-
-    def _footer_texts(self):
-        todos = [line for line in self.note["lines"] if line["type"] == "todo"]
-        done = sum(line["checked"] for line in todos)
-        return (f"待办 {done}/{len(todos)}" if todos else ""), "清除已完成"
+        self.pill.setGeometry((width - pill_width) // 2, height - 10 - pill_height, pill_width, pill_height)
+        self.clear.text, self.clear.enabled_look = text, done > 0
+        size = measure(text), QFontMetrics(self._small).height()
+        center = (self.pill.x() + pill_width + width) / 2, self.pill.y() + pill_height / 2
+        self.clear.setGeometry(round(center[0] - size[0] / 2), round(center[1] - size[1] / 2), *size)
+        self.clear.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(self.rect(), BACKGROUND)
         painter.setPen(BORDER)
         painter.drawRect(0, 0, self.width() - 1, self.height() - 1)
-        status, clear = self._footer_texts()
         painter.setFont(self._small)
-        pill = self.pill.geometry()
         painter.setPen(QColor("#666D75"))
-        painter.drawText(QRect(0, pill.y(), pill.x(), pill.height()), Qt.AlignmentFlag.AlignCenter, status)
-        done = any(line["type"] == "todo" and line["checked"] for line in self.note["lines"])
-        painter.setPen(QColor("#6F7780" if done else "#A9AFB6"))
-        painter.drawText(QRect(pill.right() + 1, pill.y(), self.width() - pill.right() - 1, pill.height()),
-                         Qt.AlignmentFlag.AlignCenter, "清除完成" if self._short_clear else clear)
+        painter.drawText(QRect(0, self.pill.y(), self.pill.x(), self.pill.height()),
+                         Qt.AlignmentFlag.AlignCenter, self._status)
 
     # ---- 移动与拉伸 ----
     def _edges(self, point):
@@ -196,14 +524,15 @@ class NoteWindow(QWidget):
             shape = Shape.SizeVerCursor
         else:
             shape = Shape.SizeAllCursor
-        if self.cursor().shape() != shape:
-            self.setCursor(shape)
+        if self._cursor_shape != shape:
+            self._cursor_shape = shape
+            self.setCursor(platform.drag_cursor(shape))
 
     @staticmethod
-    def resized(rect, dx, dy, edges):
+    def resized(rect, dx, dy, edges, minimum=MIN_WIDTH):
         """按拖动距离算新矩形；对侧边始终不动。"""
         left, right, top, bottom = edges
-        width = max(MIN_WIDTH, rect.width() + (dx if right else -dx if left else 0))
+        width = max(minimum, rect.width() + (dx if right else -dx if left else 0))
         height = max(MIN_HEIGHT, rect.height() + (dy if bottom else -dy if top else 0))
         return QRect(rect.x() + rect.width() - width if left else rect.x(),
                      rect.y() + rect.height() - height if top else rect.y(), width, height)
@@ -211,11 +540,15 @@ class NoteWindow(QWidget):
     def mousePressEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        self.app.motion.finish(self)
+        if not self.note.get("visible", True):
+            return
         edges = self._edges(event.position())
         self._grab = self.geometry(), event.globalPosition(), edges
         if any(edges):
             self.activateWindow()
-            self.editor.finish_removal()
+            for editor in self.editors:
+                editor.finish_removal()
             self._frame = platform.ResizeFrame(self)
 
     def mouseMoveEvent(self, event):
@@ -231,7 +564,8 @@ class NoteWindow(QWidget):
         if self._frame is None:
             self.move(rect.x() + dx, rect.y() + dy)
             return
-        target = self.resized(rect, dx, dy, edges)
+        target = self.resized(rect, dx, dy, edges,
+                              MIN_TWO_COLUMN_WIDTH if self.note.get("twoColumn") else MIN_WIDTH)
         if target != self.geometry():
             self.setGeometry(target)
             self._frame.show_frame(target)
@@ -241,10 +575,24 @@ class NoteWindow(QWidget):
             self._end_grab()
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape and self._frame is not None:
+        if event.key() == Qt.Key.Key_Escape:
+            self._cancel_resize()
+
+    def changeEvent(self, event):
+        if event.type() == event.Type.ActivationChange and not self.isActiveWindow():
+            self._cancel_resize()   # 拉伸途中切走窗口，恢复原来的大小
+
+    def _cancel_resize(self):
+        if self._frame is not None:
             self.setGeometry(self._grab[0])
             self._frame.show_frame(self._grab[0])
             self._end_grab()
+
+    def settle(self):
+        """退出前收尾：提交正在输入的标题，记下最终位置。"""
+        self._end_grab()
+        self.chip.commit()
+        self.note["x"], self.note["y"] = self.x(), self.y()
 
     def _end_grab(self):
         if self._grab is None:
@@ -255,4 +603,4 @@ class NoteWindow(QWidget):
             frame.finish()
         rect = self.geometry()
         self.note.update(x=rect.x(), y=rect.y(), w=rect.width(), h=rect.height())
-        self._changed()
+        self.app.schedule_save()

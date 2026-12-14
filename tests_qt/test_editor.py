@@ -13,13 +13,16 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from bundled_fonts import CLASSIC_FAMILY, FONT_DIR
-from znote import motion
+from znote import hotkeys, motion
 from znote.editor import BODY_PAD_Y, EditorStyle, Row, from_utf16, to_utf16
 from znote.note_window import NoteWindow
+from znote.popups import set_ui_font
+from znote.visibility import NoteMotion
 
 app = QApplication.instance() or QApplication([])
 QFontDatabase.addApplicationFont(str(FONT_DIR / "classic.ttf"))
 STYLE = EditorStyle([CLASSIC_FAMILY], 11, 96)
+set_ui_font([CLASSIC_FAMILY], 96)
 
 
 def line(kind, text="", checked=False):
@@ -31,11 +34,30 @@ def note(lines, **extra):
             "opacity": 1.0, "visible": True, "lines": lines, **extra}
 
 
+class StubApp:
+    """便签窗口需要的应用接口，只记录调用。"""
+
+    def __init__(self):
+        self.motion = NoteMotion()
+        self.data = {"settings": {"opacity": 1.0}}
+        self.calls = []
+
+    def hotkey_text(self, action):
+        return hotkeys.text({}, action)
+
+    def schedule_save(self):
+        pass
+
+    def __getattr__(self, name):
+        return lambda *args, **options: self.calls.append((name, args))
+
+
 class EditorCase(unittest.TestCase):
     LINES = [line("text", "标题"), line("todo", "第一条待办"), line("todo", "第二条", True), line("text", "结尾")]
 
     def open(self, lines=None, **extra):
-        self.window = NoteWindow(note([dict(item) for item in lines or self.LINES], **extra), STYLE)
+        self.app = StubApp()
+        self.window = NoteWindow(self.app, note([dict(item) for item in lines or self.LINES], **extra), STYLE)
         self.addCleanup(self.window.deleteLater)
         self.window.show()
         self.editor = self.window.editor
