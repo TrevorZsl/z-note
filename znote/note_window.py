@@ -206,7 +206,7 @@ class NoteWindow(QWidget):
 
     def __init__(self, app, note, style, *, transparent=False):
         super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
-        self.app, self.note, self.style_ = app, note, style
+        self.app, self.note = app, note
         self.note["color"] = "白"
         self.temporarily_raised = False
         self._grab = None   # 拖动或拉伸：(起始矩形, 起始指针, 边)
@@ -219,11 +219,7 @@ class NoteWindow(QWidget):
         self.setWindowTitle("z-note")
         self.setWindowOpacity(0 if transparent else note["opacity"])
 
-        title_font = QFont(style.font)
-        title_font.setPixelSize(round(10 * style.dpi / 72))
-        title_font.setBold(True)
-        self._small = QFont(style.font)
-        self._small.setPixelSize(round(9 * style.dpi / 72))
+        title_font = self._use_fonts(style)
 
         self.buttons = {}
         for name, tip, action in (
@@ -254,6 +250,27 @@ class NoteWindow(QWidget):
         self.setGeometry(note["x"], note["y"], note["w"], note["h"])
         self._update_state()
         self.setFocus()     # 显示或激活时光标不自动进正文，免得误敲的键写进便签
+
+    def _use_fonts(self, style):
+        """记下底栏字体，返回标题字体。"""
+        self.style_ = style
+        title_font = QFont(style.font)
+        title_font.setPixelSize(round(10 * style.dpi / 72))
+        title_font.setBold(True)
+        self._small = QFont(style.font)
+        self._small.setPixelSize(round(9 * style.dpi / 72))
+        return title_font
+
+    def set_style(self, style):
+        self.chip.commit()
+        self.chip.setFont(self._use_fonts(style))
+        self.clear.setFont(self._small)
+        for editor in self.editors:
+            editor.cancel_drag()
+            editor.finish_removal()
+            editor.set_style(style)
+        self._layout()
+        self.update()
 
     # ---- 各栏 ----
     @property

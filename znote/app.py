@@ -2,22 +2,30 @@
 from copy import deepcopy
 from datetime import datetime
 import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
 import uuid
 
-from PySide6.QtCore import QObject, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QObject, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontDatabase, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from bundled_fonts import CLASSIC_FAMILY, FONT_CHOICES, FONT_DIR, FONT_FAMILIES, FONT_FILES
 import storage
+import updater
 from version import APP_VERSION
 
 from . import hotkeys, motion, platform
 from . import lines as ops
 from .dock import SideDock
 from .editor import EditorStyle
+from .history import HistoryWindow
 from .note_window import NoteWindow
 from .popups import MessageBox, set_ui_font
+from .settings import SettingsWindow
 from .visibility import NoteMotion
 
 
@@ -80,6 +88,8 @@ def migrate(data):
 
 
 class App(QObject):
+    main_thread = Signal(object)    # 后台线程把回调交给界面线程执行
+
     def __init__(self):
         super().__init__()
         first_launch = not os.path.exists(storage.DATA_FILE)
@@ -90,11 +100,20 @@ class App(QObject):
             # 首次运行记录系统 DPI，此后不再跟随系统缩放变化，画面始终一致。
             settings["uiDpi"] = platform.default_dpi()
             changed = True
+        if settings["autostart"]:
+            try:
+                if not platform.autostart_registered():
+                    platform.set_autostart(True)
+            except OSError:
+                pass    # 注册表暂时不可写时保留用户选择，下次启动再试
         load_fonts()
-        family = (QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont).family()
-                  if settings["fontFamily"] == "system" else FONT_FAMILIES[settings["fontFamily"]])
-        self.style = EditorStyle([family], settings["fontSize"], settings["uiDpi"])
-        set_ui_font([family], settings["uiDpi"])
+        QApplication.setWindowIcon(app_icon())
+        self._apply_font()
+        self.main_thread.connect(self._run, Qt.ConnectionType.QueuedConnection)
+        self.settings_window = self.history_window = None
+        self.available_update, self.update_checked = None, False
+        self._update_cancel = self._last_update_check = None
+        self._quitting = False
 
         self.notes = {}
         self._cascade = 0
@@ -112,6 +131,11 @@ class App(QObject):
         for action in hotkeys.GLOBAL:
             self._hotkeys.register(action, self.hotkey_text(action))
         self._start_tray()
+        self._first_check = QTimer(self, singleShot=True, interval=10_000, timeout=self._check_at_startup)
+        self._first_check.start()
+
+    def _run(self, callback):
+        callback()
 
     # ---- 便签管理 ----
     def _restore_notes(self, *, show_welcome):
@@ -235,7 +259,36 @@ class App(QObject):
             window.note["opacity"] = value
             if not window.resizing:
                 window.setWindowOpacity(value)
+        if self.settings_window is not None:
+            self.settings_window.opacity.set_value(round(value * 100))
         self.schedule_save()
+
+    # ---- 字体 ----
+    def _apply_font(self):
+        settings = self.data["settings"]
+        family = (QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont).family()
+                  if settings["fontFamily"] == "system" else FONT_FAMILIES[settings["fontFamily"]])
+        self.style = EditorStyle([family], settings["fontSize"], settings["uiDpi"])
+        set_ui_font([family], settings["uiDpi"])
+
+    def _update_notes_font(self):
+        self._apply_font()
+        for window in self.notes.values():
+            window.set_style(self.style)
+        self.schedule_save()
+
+    def set_font_size(self, points):
+        self.data["settings"]["fontSize"] = points
+        self._update_notes_font()
+
+    def set_font_family(self, key):
+        self.data["settings"]["fontFamily"] = key
+        self._update_notes_font()
+        self.dock.refont()
+        self.request_dock_refresh()
+        for window in (self.settings_window, self.history_window):
+            if window is not None:
+                window.refont()
 
     # ---- 归档与删除 ----
     def _store_history(self, change):
@@ -254,6 +307,8 @@ class App(QObject):
         for note in candidate["notes"]:
             current.setdefault(note["id"], note).update(note)
         self.data["notes"][:] = [current[note["id"]] for note in candidate["notes"]]
+        if self.history_window is not None:
+            self.history_window.refresh()
         return True
 
     def archive_done(self, window):
@@ -296,31 +351,159 @@ class App(QObject):
             window.deleteLater()
             self.request_dock_refresh()
 
+    def recover_note(self, note_id):
+        def change(data):
+            note = next(n for n in data["deletedNotes"] if n["id"] == note_id)
+            data["deletedNotes"].remove(note)
+            note.pop("deletedAt", None)
+            note["visible"] = True
+            data["notes"].append(note)
+        if self._store_history(change):
+            self._open(next(n for n in self.data["notes"] if n["id"] == note_id)).reveal()
+
+    def delete_records(self, mode, field, keys):
+        """永久删除清除记录（archives）或回收站便签（deletedNotes）。"""
+        def change(data):
+            data[mode] = [record for record in data[mode] if record[field] not in keys]
+        if self._store_history(change) and mode == "deletedNotes":
+            self.request_dock_refresh()
+
+    # ---- 窗口 ----
+    def open_settings(self):
+        if self.settings_window is None:
+            self.settings_window = SettingsWindow(self)
+        self.check_for_update()
+        self.settings_window.present()
+
+    def open_history(self):
+        if self.history_window is None:
+            self.history_window = HistoryWindow(self)
+        self.history_window.present()
+
+    # ---- 更新 ----
+    def _check_at_startup(self):
+        if self._last_update_check is None:     # 打开设置时可能已经检查过
+            self.check_for_update()
+
+    def check_for_update(self, *, manual=False):
+        """后台检查；自动检查每天最多一次。"""
+        if self._quitting or self._update_cancel is not None:
+            return
+        now = time.monotonic()
+        if not manual and self._last_update_check is not None and now - self._last_update_check < 86_400:
+            return
+        self._last_update_check = now
+        cancel = self._update_cancel = threading.Event()
+        known = self.available_update is not None
+
+        def work():
+            try:
+                result = "checked", updater.check_update(cancel, require_confirmed_no_update=known)
+            except updater.Cancelled:
+                result = "cancelled", "已取消更新。"
+            except Exception as error:
+                result = "error", str(error)
+            self.main_thread.emit(lambda: self._receive_update_check(cancel, *result))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _receive_update_check(self, cancel, kind, value):
+        if cancel is not self._update_cancel:
+            return
+        self._update_cancel = None
+        if self._quitting or cancel.is_set():
+            return
+        if kind == "checked":
+            self.available_update, self.update_checked = value, True
+            self._sync_tray()
+        if self.settings_window is not None:
+            self.settings_window.update_row.receive_check(kind, value)
+
+    def install_update(self, path, release, checksum):
+        updater.verify_installer(path, release, checksum)
+        if any(window.composing for window in self.notes.values()):
+            raise updater.UpdateError("请先完成便签中的输入法组词，再安装更新。")
+        self._settle()
+        storage.save_data(self.data)
+        storage.backup_before_update()
+        command = [str(path)]
+        if getattr(sys, "frozen", False):
+            command += ["/SP-", "/SILENT", "/NORESTART", "/ZNOTEUPDATE=1", f"/DIR={Path(sys.executable).parent}"]
+        # 安装后启动的新版不能沿用当前进程的临时解压目录。
+        subprocess.Popen(command, cwd=str(path.parent), env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"))
+        self.quit(saved=True)
+
     # ---- 托盘与快捷键 ----
     def hotkey_text(self, action):
         return hotkeys.text(self.data["settings"], action)
 
+    def update_hotkey(self, action, value):
+        """改用新的组合键；不能用时返回原因，原绑定继续有效。"""
+        settings = self.data["settings"]
+        error = hotkeys.conflict(settings, action, value)
+        if error:
+            return error
+        if action in hotkeys.GLOBAL and self._hotkeys.active().get(action) != value \
+                and not self._hotkeys.register(action, value):
+            return "此快捷键已被系统或其他应用占用，请换一个组合键。"
+        if self.hotkey_text(action) != value:
+            settings[{**hotkeys.GLOBAL, **hotkeys.LOCAL}[action][0]] = value
+            self.save_now()
+            self._sync_tray()
+        return None
+
+    def reset_hotkeys(self):
+        previous = self._hotkeys.active()
+        defaults = {action: default for action, (_, default) in hotkeys.GLOBAL.items()}
+        if previous != defaults:
+            for action in previous:
+                self._hotkeys.release(action)
+            if not all(self._hotkeys.register(action, value) for action, value in defaults.items()):
+                for action in defaults:
+                    self._hotkeys.release(action)
+                restored = [self._hotkeys.register(action, value) for action, value in previous.items()]
+                return ("默认快捷键被系统或其他应用占用，原快捷键已保留。" if all(restored)
+                        else "默认快捷键被占用，且部分原快捷键未能恢复，请重新设置。")
+        for setting, default in (*hotkeys.GLOBAL.values(), *hotkeys.LOCAL.values()):
+            self.data["settings"][setting] = default
+        self.save_now()
+        self._sync_tray()
+        return None
+
     def _hotkey_pressed(self, action):
+        window = self.settings_window
+        if window is not None and window.capturing:
+            # 系统截走了已注册的组合键，录制时把它当作按键输入。
+            window.apply_hotkey(window.capturing, self.hotkey_text(action))
+            return
         {"new": lambda: self.new_note(animate=True, cascade=False), "hide": self.hide_all,
          "show": lambda: self.show_all(animate=True)}[action]()
 
     def _start_tray(self):
         self._menu = QMenu()
-        for label, action, run in (("新建便签", "new", lambda: self.new_note(animate=True)),
-                                   ("显示所有便签", "show", lambda: self.show_all(animate=True)),
-                                   ("隐藏所有便签", "hide", self.hide_all)):
-            self._menu.addAction(f"{label}  {self.hotkey_text(action)}").triggered.connect(
-                lambda _checked=False, run=run: run())
+        self._hotkey_actions = {}
+        for action, run in (("new", lambda: self.new_note(animate=True)),
+                            ("show", lambda: self.show_all(animate=True)), ("hide", self.hide_all)):
+            item = self._hotkey_actions[action] = self._menu.addAction("")
+            item.triggered.connect(lambda _checked=False, run=run: run())
         self._menu.addSeparator()
         self._dock_action = self._menu.addAction("收纳模式")
         self._dock_action.setCheckable(True)
         self._dock_action.setChecked(self.data["settings"]["sideDock"])
         self._dock_action.triggered.connect(lambda _checked: self.toggle_side_dock())
-        self._menu.addAction("退出", self.quit)
+        self._menu.addAction("清除记录与回收站…", self.open_history)
+        self._settings_action = self._menu.addAction("", self.open_settings)
+        self._menu.addAction("退出", lambda: self.quit())
+        self._sync_tray()
         self.tray = QSystemTrayIcon(app_icon(), self)
         self.tray.setToolTip("z-note 便签")
         self.tray.setContextMenu(self._menu)
         self.tray.show()
+
+    def _sync_tray(self):
+        for action, item in self._hotkey_actions.items():
+            item.setText(f"{hotkeys.LABELS[action]}  {self.hotkey_text(action)}")
+        self._settings_action.setText("设置（有更新）…" if self.available_update else "设置…")
 
     # ---- 保存与退出 ----
     def schedule_save(self):
@@ -333,13 +516,28 @@ class App(QObject):
         except Exception:
             pass    # 磁盘暂时不可写时保留内存内容，下次改动再存
 
-    def quit(self):
+    def _settle(self):
         self.motion.finish_all()
         for window in self.notes.values():
             window.settle()
+
+    def quit(self, saved=False):
+        """saved：更新安装前已经保存并备份过，不再重写。"""
+        self._quitting = True
+        self._first_check.stop()
+        if self._update_cancel is not None:
+            self._update_cancel.set()
+        for window in (self.settings_window, self.history_window):
+            if window is not None:
+                window.hide()
+        if self.settings_window is not None:
+            self.settings_window.shut()
         self._dock_refresh.stop()
         self.dock.stop()
-        self.save_now()
+        if not saved:
+            self._settle()
+            self.save_now()
+        self._save.stop()
         self._guard.stop()
         self._hotkeys.stop()
         self.tray.hide()

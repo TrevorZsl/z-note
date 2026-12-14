@@ -2,7 +2,9 @@
 import ctypes
 from ctypes import wintypes
 import os
+import sys
 from types import SimpleNamespace
+import winreg
 
 from PySide6.QtCore import QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication, QImage, QPixmap
@@ -163,6 +165,11 @@ def move_windows(batch):
     if batch and not (handle and _user32.EndDeferWindowPos(handle)):
         for widget, rect in batch:  # 批量提交失败时逐个移动
             widget.setGeometry(rect)
+
+
+def unpin(widget):
+    """从置顶层放回普通层。"""
+    _user32.SetWindowPos(int(widget.winId()), HWND_NOTOPMOST, 0, 0, 0, 0, STAY)
 
 
 def activate(widget):
@@ -335,28 +342,69 @@ class GlobalHotkeys(QWidget):
     def __init__(self, triggered):
         super().__init__()
         self._triggered = triggered
-        self._actions = {}
+        self._active = {}   # 动作 → (编号, 组合键)
+        self._serial = 0
 
     def register(self, action, value):
+        """新组合注册成功后才释放旧组合；被占用时返回 False，原绑定继续有效。"""
         modifiers, key = hotkeys.parse(value)
-        identity = len(self._actions) + 1
-        if not _user32.RegisterHotKey(int(self.winId()), identity, modifiers | 0x4000, key):
+        self._serial += 1
+        if not _user32.RegisterHotKey(int(self.winId()), self._serial, modifiers | 0x4000, key):
             return False
-        self._actions[identity] = action
+        self.release(action)
+        self._active[action] = self._serial, value
         return True
 
+    def release(self, action):
+        if action in self._active:
+            _user32.UnregisterHotKey(int(self.winId()), self._active.pop(action)[0])
+
+    def active(self):
+        return {action: value for action, (_, value) in self._active.items()}
+
     def stop(self):
-        for identity in self._actions:
-            _user32.UnregisterHotKey(int(self.winId()), identity)
-        self._actions = {}
+        for action in self.active():
+            self.release(action)
 
     def nativeEvent(self, event_type, message):
         if event_type == b"windows_generic_MSG":
             msg = wintypes.MSG.from_address(int(message))
-            if msg.message == 0x0312 and msg.wParam in self._actions:
-                self._triggered(self._actions[msg.wParam])
-                return True, 0
+            if msg.message == 0x0312:
+                for action, (identity, _) in self._active.items():
+                    if identity == msg.wParam:
+                        self._triggered(action)
+                        return True, 0
         return False, 0
+
+
+# ---- 开机启动 ----
+_AUTOSTART_KEY, _AUTOSTART_NAME = r"Software\Microsoft\Windows\CurrentVersion\Run", "z-note"
+
+
+def autostart_registered():
+    if not getattr(sys, "frozen", False):
+        return True
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _AUTOSTART_KEY) as key:
+            command, kind = winreg.QueryValueEx(key, _AUTOSTART_NAME)
+    except FileNotFoundError:
+        return False
+    return kind == winreg.REG_SZ and os.path.normcase(command) == os.path.normcase(f'"{sys.executable}"')
+
+
+def set_autostart(on):
+    # 从源码运行时不写注册表，以免覆盖已安装版本的启动项。
+    if not getattr(sys, "frozen", False):
+        return
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            if on:
+                winreg.SetValueEx(key, _AUTOSTART_NAME, 0, winreg.REG_SZ, f'"{sys.executable}"')
+            else:
+                winreg.DeleteValue(key, _AUTOSTART_NAME)
+    except FileNotFoundError:
+        if on:
+            raise
 
 
 class ResizeFrame(ResizeSurface):

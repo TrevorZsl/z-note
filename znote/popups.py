@@ -1,6 +1,6 @@
 """悬停提示、右键菜单和对话框。"""
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import QDialog, QWidget
 
 from . import platform
@@ -237,59 +237,143 @@ class ContextMenu(QWidget):
                 painter.fillRect(14, self._top(i) + self._row + 4, self.width() - 28, 1, QColor("#E2E4E8"))
 
 
-class _DialogButton(QWidget):
-    def __init__(self, text, primary, pressed, parent):
+def wrap(text, font, width):
+    """按宽度折行，返回各显示行的 (文字, 宽度)；放不下的长串在任意处断开。"""
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    rows = []
+    for paragraph in text.split("\n"):
+        layout = QTextLayout(paragraph, font)
+        layout.setTextOption(option)
+        layout.beginLayout()
+        lines = []
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(max(1, width))
+            lines.append(line)
+        layout.endLayout()
+        raw = paragraph.encode("utf-16-le", "surrogatepass")     # Qt 按 UTF-16 计位置
+        for line in lines:
+            start, end = line.textStart() * 2, (line.textStart() + line.textLength()) * 2
+            rows.append((raw[start:end].decode("utf-16-le", "surrogatepass"), line.naturalTextWidth()))
+        if not lines:
+            rows.append(("", 0))
+    return rows
+
+
+def draw_rows(painter, x, y, rows):
+    metrics = painter.fontMetrics()
+    for i, (text, _) in enumerate(rows):
+        painter.drawText(x, y + i * metrics.height() + metrics.ascent(), text)
+
+
+class Control(QWidget):
+    """字体随界面字体切换的控件；换字体后由所在窗口重新排版。"""
+
+    def __init__(self, parent, points, bold=False):
         super().__init__(parent)
-        self._text, self._primary, self._pressed = text, primary, pressed
-        self.setFont(ui_font(10))
+        self._points, self._bold = points, bold
+        self.refont()
+
+    def refont(self):
+        self.setFont(ui_font(self._points, self._bold))
+
+    def metrics(self):
+        return QFontMetrics(self.font())
+
+
+class Button(Control):
+    """圆角描边按钮；pad 是文字四周留白的总宽高，margin 是按钮外圈的空隙。"""
+
+    def __init__(self, parent, text, pressed, *, points=10, pad=(24, 12), radius=7, color="#475569",
+                 fill=NOTE_BG, margin=0, minimum=0):
+        self.text, self.color, self.fill = text, color, fill
+        self._pressed, self._pad, self._radius = pressed, pad, radius
+        self._margin, self._minimum, self._down = margin, minimum, False
+        super().__init__(parent, points)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        metrics = QFontMetrics(self.font())
-        self.resize(max(76, metrics.horizontalAdvance(text) + 32), metrics.height() + 14)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+
+    def refont(self):
+        super().refont()
+        metrics, edge = self.metrics(), 2 * self._margin
+        self.resize(max(self._minimum, metrics.horizontalAdvance(self.text) + self._pad[0]) + edge,
+                    metrics.height() + self._pad[1] + edge)
+
+    def set_text(self, text):
+        self.text = text
+        self.refont()
+        self.update()
+
+    def mousePressEvent(self, event):
+        self._down = event.button() == Qt.MouseButton.LeftButton
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+        if self._down and self.rect().contains(event.position().toPoint()):
+            self._down = False
             self._pressed()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._pressed()
+        else:
+            super().keyPressEvent(event)
+
+    def focusInEvent(self, event):
+        self.update()
+
+    focusOutEvent = focusInEvent
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(NOTE_BORDER, 1))
-        painter.setBrush(QColor("#E9EDF2") if self._primary else NOTE_BG)
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 8, 8)
-        painter.setPen(QColor("#1F2328" if self._primary else "#475569"))
-        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._text)
+        painter.setPen(QPen(QColor("#94A3B8") if self.hasFocus() else NOTE_BORDER, 1))
+        painter.setBrush(QColor(self.fill))
+        inset = 1 + self._margin
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(inset, inset, -inset, -inset),
+                                self._radius, self._radius)
+        painter.setPen(QColor(self.color if self.isEnabled() else "#6D6D6D"))
+        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.text)
 
 
 class MessageBox(QDialog):
     """代替系统消息框：圆角白底、浅灰边框按钮、淡入淡出。"""
-    _flags = int(Qt.TextFlag.TextWordWrap) | int(Qt.AlignmentFlag.AlignLeft)
 
-    def __init__(self, title, message, buttons, parent=None):
+    def __init__(self, title, message, buttons, parent=None, *, permanent=False):
         Flag = Qt.WindowType
         super().__init__(parent, Flag.Dialog | Flag.FramelessWindowHint | Flag.WindowStaysOnTopHint)
-        self._title, self._message = title, message
-        self.choice, self._closing = None, False
-        width = round(340 * _ui["dpi"] / 96)
-        self._title_rect = QRect(24, 20, width, QFontMetrics(ui_font(11, True)).height())
-        self._message_rect = QFontMetrics(ui_font(10)).boundingRect(
-            QRect(24, self._title_rect.bottom() + 11, width, 1 << 16), self._flags, message)
-        self._message_rect.setWidth(width)
-        y, right = self._message_rect.bottom() + 19, 24 + width
+        self._title, self.choice, self._closing = title, None, False
+        screen = parent.screen() if parent is not None else self.screen()
+        area = screen.availableGeometry()
+        width = min(round(340 * _ui["dpi"] / 96), area.width() - 64)
+        self._rows = wrap(message, ui_font(10), width)
+        self._message_top = 21 + QFontMetrics(ui_font(11, True)).height() + 6 + 10
+        y = self._message_top + len(self._rows) * QFontMetrics(ui_font(10)).height() + 6 + 18
+        right = 24 + width
+        # 永久删除时默认停在“取消”上，避免误按回车。
+        self._default = 1 if permanent else 0
+        self.buttons = []
         for index, text in enumerate(buttons):
-            button = _DialogButton(text, index == 0, lambda i=index: self._choose(i), self)
+            primary = index == self._default
+            button = Button(self, text, lambda i=index: self._choose(i), pad=(32, 14), radius=8, minimum=76,
+                            color="#A44A42" if permanent and index == 0 else "#1F2328" if primary else "#475569",
+                            fill="#E9EDF2" if primary else NOTE_BG, margin=int(permanent))
             button.move(right - button.width(), y)
             right -= button.width() + 8
-        self.resize(width + 48, y + button.height() + 20)
-        area = (parent.geometry() if parent is not None and parent.isVisible()
-                else self.screen().availableGeometry())
-        self.move(area.center() - self.rect().center())
+            self.buttons.append(button)
+        self.resize(width + 48, y + self.buttons[0].height() + 20)
+        around = parent.geometry() if parent is not None and parent.isVisible() else area
+        place = around.center() - self.rect().center()
+        self.move(max(area.left() + 8, min(place.x(), area.right() - 7 - self.width())),
+                  max(area.top() + 8, min(place.y(), area.bottom() - 7 - self.height())))
+        if permanent:
+            self.buttons[self._default].setFocus()
         platform.round_window(self)
         self.setWindowOpacity(0)
 
     @classmethod
-    def ask(cls, title, message, buttons=("知道了",), parent=None):
+    def ask(cls, title, message, buttons=("知道了",), parent=None, *, permanent=False):
         """返回所选按钮的序号；按 Esc 返回 None。"""
-        box = cls(title, message, buttons, parent)
+        box = cls(title, message, buttons, parent, permanent=permanent)
         box.exec()
         box.deleteLater()
         return box.choice
@@ -306,14 +390,14 @@ class MessageBox(QDialog):
         if event.key() == Qt.Key.Key_Escape:
             self._choose(None)
         elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self._choose(0)
+            self._choose(self._default)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(self.rect(), NOTE_BG)
         painter.setPen(QColor("#1F2328"))
         painter.setFont(ui_font(11, True))
-        painter.drawText(self._title_rect, Qt.AlignmentFlag.AlignLeft, self._title)
+        draw_rows(painter, 27, 24, [(self._title, 0)])
         painter.setPen(QColor("#2B2F36"))
         painter.setFont(ui_font(10))
-        painter.drawText(self._message_rect, self._flags, self._message)
+        draw_rows(painter, 27, self._message_top + 3, self._rows)

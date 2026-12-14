@@ -291,6 +291,12 @@ class SideDock(EdgeWindow):
         self._empty = QTimer(self, singleShot=True, interval=1200, timeout=SideTooltip.hide)
         self.hide_all_button = HideAllButton(self)
 
+    def refont(self):
+        """只换字体，书签尺寸不变。"""
+        self.setFont(ui_font(10))
+        for bookmark in self.bookmarks.values():
+            bookmark.update()
+
     @property
     def animating(self):
         return self._transition.isActive()
