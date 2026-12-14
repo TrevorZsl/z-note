@@ -206,6 +206,17 @@ class LayerTests(EditorCase):
             self.assertEqual(bool(topmost), state == "top")
 
 
+    def test_bottom_note_can_always_be_raised(self):
+        self.open(z="bottom")
+        window = self.window
+        for _ in range(10):     # 窗口处于激活状态时，系统有时忽略第一次置顶
+            window.reveal()
+            window.activateWindow()
+            window.reveal_from_dock_mode()
+            self.assertTrue(ctypes.windll.user32.GetWindowLongW(int(window.winId()), -20) & 0x8)
+            window.conceal()
+
+
 class MenuTests(EditorCase):
     def actions(self, row):
         received = []

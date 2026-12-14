@@ -148,7 +148,8 @@ def lift(widget, topmost=False):
     hwnd = int(widget.winId())
     _user32.SetWindowPos(hwnd, HWND_TOPMOST if topmost else HWND_TOP, 0, 0, 0, 0, STAY)
     if topmost and not _user32.GetWindowLongPtrW(hwnd, -20) & 0x8:
-        # 其他程序恰好同时调整层级时，系统可能把窗口留在普通层。
+        # 置底便签正处于激活状态时，系统会忽略直接置顶，先取消置顶才会生效。
+        _user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, STAY)
         _user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, STAY)
 
 
