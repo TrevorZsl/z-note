@@ -12,7 +12,7 @@ from PySide6.QtGui import QInputMethodEvent, QMouseEvent, QTextCharFormat
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from znote import fonts, hotkeys, motion
+from znote import fonts, hotkeys, motion, platform
 from znote.editor import BODY_PAD_Y, EditorStyle, Row, from_utf16, to_utf16
 from znote.note_window import NoteWindow
 from znote.popups import set_ui_font
@@ -20,6 +20,7 @@ from znote.visibility import NoteMotion
 
 app = QApplication.instance() or QApplication([])
 fonts.load_fonts()
+platform.animations_enabled = lambda: True     # 构建机可能关闭了系统动画
 STYLE = EditorStyle(fonts.families("classic"), 11, 96)
 set_ui_font(fonts.families("classic"), 96)
 

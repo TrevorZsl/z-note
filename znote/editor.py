@@ -127,7 +127,10 @@ class EditorStyle:
         layout = QTextLayout(text, self.font)
         layout.setTextOption(self.option)
         layout.beginLayout()
-        layout.createLine().setLineWidth(1 << 22)
+        line = layout.createLine()
+        line.setLineWidth(1 << 22)
+        if hotkeys.MAC:     # 中文来自更高的后备字体，按主字体的基线对齐，否则会比勾选框和删除线低
+            line.setPosition(QPointF(0, self.ascent - line.ascent()))
         layout.endLayout()
         return layout
 
@@ -898,7 +901,7 @@ class NoteEditor(QWidget):
             self.paste()
         elif event.matches(Standard.Undo):
             self.undo()
-        elif event.matches(Standard.Redo) or (control and shift and key == Key.Key_Z):
+        elif event.matches(Standard.Redo) or (control and (key == Key.Key_Y or shift and key == Key.Key_Z)):
             self.undo(redo=True)
         elif event.matches(Standard.SelectAll):
             self.select_all()

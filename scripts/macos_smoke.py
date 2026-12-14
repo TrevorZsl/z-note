@@ -55,9 +55,17 @@ with tempfile.TemporaryDirectory() as folder, patch.object(storage, "DATA_DIR", 
         "notes": [note("置顶", 20, "top"), note("置底", 360, "bottom"),
                   note("双栏", 60, "normal", y=440, w=560, h=280, twoColumn=True, lines2=[line("todo", "右栏")])]})
     instance = App()
+
+    def levels():
+        found = {w.note["title"]: platform.macos._window(w).level() for w in instance.notes.values()}
+        print("level", application.applicationState().name, found, [w.temporarily_raised for w in instance.notes.values()])
+        return found
+
+    levels()
     spin(1)
     shoot("notes")
-    print("level", {w.note["title"]: platform.macos._window(w).level() for w in instance.notes.values()})
+    print("animations", platform.animations_enabled())
+    levels()
     print("hotkeys", instance._hotkeys.active())
     QTest.mouseClick(instance.dock, Qt.MouseButton.LeftButton, pos=QPoint(15, 15))
     shoot("dock")
@@ -72,4 +80,9 @@ with tempfile.TemporaryDirectory() as folder, patch.object(storage, "DATA_DIR", 
     instance.history_window.switch("deletedNotes")
     instance.history_window.choose("回收站便签")
     shoot("history")
+    subprocess.run(["open", "-a", "Finder"], check=True)    # 切走后，前移的置底便签应回到底层
+    shoot("other-app")
+    final = levels()
     instance.quit()
+    if final != {"置顶": 3, "置底": -1, "双栏": 0}:
+        sys.exit("便签层级不对")

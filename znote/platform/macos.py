@@ -116,22 +116,22 @@ def window_message(_widget, _message):
 
 
 class BottomGuard(QObject):
-    """切到其他应用后，把临时前移的置底便签放回去。"""
+    """切换应用后恢复便签层级：Qt 会把窗口改回默认层，临时前移的置底便签也要放回去。"""
 
     def __init__(self, notes, parent=None):
         super().__init__(parent)
         self._notes = notes
-        QGuiApplication.instance().applicationStateChanged.connect(self.refresh)
+        QGuiApplication.instance().applicationStateChanged.connect(
+            lambda _state: QTimer.singleShot(0, self, self.refresh))     # 等 Qt 改完再设置
 
     def stop(self):
         self._notes = tuple
 
-    def refresh(self, _state=None):
-        if QGuiApplication.applicationState() == Qt.ApplicationState.ApplicationActive:
-            return
+    def refresh(self):
+        active = QGuiApplication.applicationState() == Qt.ApplicationState.ApplicationActive
         for note in list(self._notes()):
-            if note.temporarily_raised and not note.dock_revealing:
-                note.temporarily_raised = False
+            if not note.dock_revealing:
+                note.temporarily_raised = note.temporarily_raised and active
                 apply_z(note)
 
 
