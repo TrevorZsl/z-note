@@ -3,3 +3,5 @@ import sys
 
 if sys.platform == "win32":
     from .windows import *  # noqa: F401,F403
+elif sys.platform == "darwin":
+    from .macos import *  # noqa: F401,F403

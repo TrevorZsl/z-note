@@ -521,6 +521,10 @@ class NoteEditor(QWidget):
             self.stop_wheel()
             return
         self.revealed.emit()
+        if not event.pixelDelta().isNull():     # 触控板自带惯性，直接跟手
+            self.stop_wheel()
+            self.set_scroll(self.scroll - event.pixelDelta().y())
+            return
         distance = -delta / 120 * self.style_.wheel
         if distance * self._wheel_remaining < 0:
             self._wheel_remaining = 0.0
@@ -878,6 +882,8 @@ class NoteEditor(QWidget):
         shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
         alt = bool(modifiers & Qt.KeyboardModifier.AltModifier)
         Key, Standard = Qt.Key, QKeySequence.StandardKey
+        if hotkeys.MAC:
+            key, control = self._mac_move(key, command=control, option=alt)
         if self._drag is not None:
             if key == Key.Key_Escape:
                 self.cancel_drag()
@@ -943,6 +949,18 @@ class NoteEditor(QWidget):
             self.insert_text(event.text())
         else:
             event.ignore()
+
+    @staticmethod
+    def _mac_move(key, *, command, option):
+        """把 macOS 的光标习惯换成对应的键：⌥ 按词或按段，⌘ 到行首行尾或全文首尾。"""
+        Key = Qt.Key
+        if command and key in (Key.Key_Left, Key.Key_Right):
+            return Key.Key_Home if key == Key.Key_Left else Key.Key_End, False
+        if command and key in (Key.Key_Up, Key.Key_Down):
+            return Key.Key_Home if key == Key.Key_Up else Key.Key_End, True
+        if option and key in (Key.Key_Left, Key.Key_Right, Key.Key_Up, Key.Key_Down):
+            return key, True
+        return key, command
 
     def focusNextPrevChild(self, _next):
         return False  # Tab 输入制表符

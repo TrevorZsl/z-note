@@ -1,5 +1,6 @@
 """右侧收纳栏的测试。时间由测试推进，不依赖电脑快慢。"""
 import ctypes
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -10,7 +11,7 @@ from PySide6.QtGui import QGuiApplication, QMouseEvent
 from test_app import AppCase, spin
 from test_editor import app, line, note
 
-from znote import dock as dock_module
+from znote import dock as dock_module, platform
 from znote.popups import ContextMenu, Tooltip
 
 Left, NoButton = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
@@ -308,8 +309,7 @@ class DockTests(AppCase):
         self.app.toggle_side_dock()
         spin(.05)
         self.assertFalse(dock.isVisible() or dock.bookmarks or dock.hide_all_button.isVisible())
-        topmost = lambda: [bool(ctypes.windll.user32.GetWindowLongW(int(w.winId()), -20) & 8)
-                           for w in self.app.notes.values()]
+        topmost = lambda: [platform.is_topmost(w) for w in self.app.notes.values()]
         self.assertTrue(all(window.isVisible() for window in self.app.notes.values()))
         self.assertEqual(topmost(), [True, True])
         spin(1.1)
@@ -359,8 +359,10 @@ class DockTests(AppCase):
         self.expand()
         edge = QGuiApplication.primaryScreen().geometry().width()
         for window in (dock, *dock.bookmarks.values(), dock.hide_all_button):
-            style = ctypes.windll.user32.GetWindowLongW(int(window.winId()), -20)
-            self.assertTrue(style & 0x8 and style & 0x80 and not style & 0x40000)
+            self.assertTrue(platform.is_topmost(window))
+            if sys.platform == "win32":
+                style = ctypes.windll.user32.GetWindowLongW(int(window.winId()), -20)
+                self.assertTrue(style & 0x80 and not style & 0x40000)
             self.assertEqual(window.x() + window.visible_width, edge)
 
 

@@ -1,0 +1,55 @@
+name: Build macOS app (unverified)
+
+# 只用于内部验证，不发布。“手动运行”要求流程已在默认分支上，合并前改为推送 ci/macos 分支来触发。
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/macos]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install -r requirements-qt.txt pillow pyinstaller==6.22.3
+      - name: Open every window and take screenshots
+        run: python scripts/macos_smoke.py shots
+      - name: Run tests
+        if: ${{ !cancelled() }}
+        run: python -m unittest discover -s tests_qt -v
+      - name: Package
+        if: ${{ !cancelled() }}
+        run: bash scripts/package_macos.sh
+      - name: Launch the packaged app, quit it and check the saved notes
+        if: ${{ !cancelled() }}
+        run: |
+          data=$(mktemp -d)
+          open -n dist/z-note.app --args --data-dir "$data"
+          sleep 10
+          pgrep -x z-note
+          screencapture -x shots/packaged.png
+          osascript -e 'tell application id "com.znote.app" to quit'
+          sleep 3
+          if pgrep -x z-note; then echo "App did not quit"; exit 1; fi
+          python -c "import json, sys; data = json.load(open(sys.argv[1], encoding='utf-8')); print(data['notes'][0]['title'], data['settings'])" "$data/notes.json"
+          du -sh dist/z-note.app dist/*.zip
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: z-note-macos-unverified
+          path: |
+            shots
+            dist/*.zip
+          retention-days: 7

@@ -10,10 +10,9 @@ import time
 import uuid
 
 from PySide6.QtCore import QObject, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QFontDatabase, QGuiApplication, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from bundled_fonts import CLASSIC_FAMILY, FONT_CHOICES, FONT_DIR, FONT_FAMILIES, FONT_FILES
 import storage
 import updater
 from version import APP_VERSION
@@ -22,6 +21,7 @@ from . import hotkeys, motion, platform
 from . import lines as ops
 from .dock import SideDock
 from .editor import EditorStyle
+from .fonts import FONT_CHOICES, families, load_fonts
 from .history import HistoryWindow
 from .note_window import NoteWindow
 from .popups import MessageBox, set_ui_font
@@ -37,21 +37,17 @@ def _line(kind, text=""):
     return {"type": kind, "text": text, "checked": False}
 
 
-def load_fonts():
-    for name in FONT_FILES:
-        if QFontDatabase.addApplicationFont(str(FONT_DIR / name)) < 0:
-            raise RuntimeError(f"无法加载内置字体：{FONT_DIR / name}")
-
-
 def app_icon():
-    pixmap = QPixmap(32, 32)
+    ratio = QGuiApplication.instance().devicePixelRatio()
+    pixmap = QPixmap(round(32 * ratio), round(32 * ratio))
+    pixmap.setDevicePixelRatio(ratio)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(QColor(255, 213, 79))
     painter.drawRoundedRect(QRectF(1, 1, 30, 30), 7, 7)
-    font = QFont([CLASSIC_FAMILY])
+    font = QFont(families("classic"))
     font.setPixelSize(20)
     painter.setFont(font)
     painter.setPen(QColor(70, 58, 20))
@@ -133,6 +129,7 @@ class App(QObject):
         self._start_tray()
         self._first_check = QTimer(self, singleShot=True, interval=10_000, timeout=self._check_at_startup)
         self._first_check.start()
+        platform.handle_system_quit(lambda: self._quitting or self.quit())
 
     def _run(self, callback):
         callback()
@@ -140,7 +137,7 @@ class App(QObject):
     # ---- 便签管理 ----
     def _restore_notes(self, *, show_welcome):
         screen = QGuiApplication.primaryScreen().geometry()
-        settings = self.data["settings"]
+        settings, top = self.data["settings"], platform.screen_top()
         if show_welcome:
             self.data["notes"].append({
                 "id": str(uuid.uuid4()), "x": screen.width() - 480, "y": 90, "w": 440, "h": 580,
@@ -156,7 +153,7 @@ class App(QObject):
             self.save_now()
         for note in self.data["notes"]:
             note["x"] = min(max(0, note["x"]), max(0, screen.width() - 120))
-            note["y"] = min(max(0, note["y"]), max(0, screen.height() - 60))
+            note["y"] = min(max(top, note["y"]), max(0, screen.height() - 60))
             # 旧数据太窄会挤掉工具栏。
             note["w"] = max(note.get("w", 320), 520 if note.get("twoColumn") else 300)
             note["h"] = max(note.get("h", 300), 240)
@@ -266,10 +263,9 @@ class App(QObject):
     # ---- 字体 ----
     def _apply_font(self):
         settings = self.data["settings"]
-        family = (QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont).family()
-                  if settings["fontFamily"] == "system" else FONT_FAMILIES[settings["fontFamily"]])
-        self.style = EditorStyle([family], settings["fontSize"], settings["uiDpi"])
-        set_ui_font([family], settings["uiDpi"])
+        names = families(settings["fontFamily"])
+        self.style = EditorStyle(names, settings["fontSize"], settings["uiDpi"])
+        set_ui_font(names, settings["uiDpi"])
 
     def _update_notes_font(self):
         self._apply_font()
@@ -387,7 +383,7 @@ class App(QObject):
 
     def check_for_update(self, *, manual=False):
         """后台检查；自动检查每天最多一次。"""
-        if self._quitting or self._update_cancel is not None:
+        if not platform.INSTALLS_UPDATES or self._quitting or self._update_cancel is not None:
             return
         now = time.monotonic()
         if not manual and self._last_update_check is not None and now - self._last_update_check < 86_400:

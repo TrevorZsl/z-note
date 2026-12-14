@@ -44,6 +44,7 @@ class EdgeWindow(QWidget):
         Flag = Qt.WindowType
         super().__init__(None, Flag.Tool | Flag.FramelessWindowHint | Flag.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)    # 切到其他应用时不隐藏
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dock, self.base_width, self.bar_height = dock, width, height
         self.extension = 0      # 悬停时向左多伸出的宽度
@@ -83,7 +84,14 @@ class EdgeWindow(QWidget):
             self.setGeometry(rect)
 
     def wheelEvent(self, event):
-        self.dock.wheel(event.angleDelta().y())
+        pixels = event.pixelDelta().y()
+        if pixels:  # 触控板连续发送小位移，攒够一行再移动一行
+            self.dock.trackpad_pixels += pixels
+            rows = int(self.dock.trackpad_pixels / self.dock._row_step)
+            self.dock.trackpad_pixels -= rows * self.dock._row_step
+            self.dock.wheel(120 * rows)
+        else:
+            self.dock.wheel(event.angleDelta().y())
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -92,7 +100,8 @@ class EdgeWindow(QWidget):
         self.draw(painter)
 
     def draw_icon(self, painter, icon, x, y):
-        painter.drawPixmap(QPointF(round(x - icon.width() / 2), round(y - icon.height() / 2)), icon)
+        size = icon.deviceIndependentSize()
+        painter.drawPixmap(QPointF(round(x - size.width() / 2), round(y - size.height() / 2)), icon)
 
 
 class Bookmark(EdgeWindow):
@@ -274,6 +283,7 @@ class SideDock(EdgeWindow):
         self.bookmark_width = round(width * 1.14)
         self.bookmark_height = max(32, metrics.height() + 10)
         super().__init__(self, width, max(34, metrics.height() + 16))
+        self.trackpad_pixels = 0
         self.setFont(font)
         self.app = app
         self.expanded = False

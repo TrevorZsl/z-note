@@ -1,4 +1,4 @@
-"""快捷键的名称、默认值和解析。文字格式与已保存的设置一致，如 Ctrl+Alt+N。"""
+"""快捷键的名称、默认值和解析。文字格式与已保存的设置一致，如 Ctrl+Alt+N；Cmd 只在 macOS 出现。"""
 import sys
 
 from PySide6.QtCore import Qt
@@ -7,7 +7,8 @@ from PySide6.QtGui import QKeySequence
 GLOBAL = {"new": ("newHotkey", "Ctrl+Alt+N"),
           "hide": ("hideHotkey", "Ctrl+Alt+H"),
           "show": ("showHotkey", "Ctrl+Alt+S")}
-LOCAL = {"convert": ("convertHotkey", "Ctrl+Shift+L")}
+MAC = sys.platform == "darwin"
+LOCAL = {"convert": ("convertHotkey", "Cmd+Shift+L" if MAC else "Ctrl+Shift+L")}
 LABELS = {"new": "新建便签", "show": "显示所有便签", "hide": "隐藏所有便签", "convert": "文字／待办切换"}
 # 正文编辑已占用的组合键，不允许再分配。
 RESERVED = {
@@ -23,19 +24,39 @@ RESERVED = {
     "Ctrl+Tab": "切换焦点", "Ctrl+Shift+Tab": "切换焦点",
     "Ctrl+Space": "设置选区起点", "Ctrl+Shift+Space": "扩展选区",
     "Ctrl+PgUp": "水平翻页", "Ctrl+PgDn": "水平翻页"}
-KEYS = {**{chr(k): k for k in range(65, 91)},
-        **{str(k): 48 + k for k in range(10)},
-        **{f"F{k}": 111 + k for k in range(1, 25)},
-        "Space": 32, "Tab": 9, "Enter": 13, "Backspace": 8,
-        "Insert": 45, "Delete": 46, "Home": 36, "End": 35,
-        "PgUp": 33, "PgDn": 34, "Left": 37, "Up": 38, "Right": 39, "Down": 40}
+if MAC:
+    RESERVED = {key.replace("Ctrl", "Cmd"): label for key, label in RESERVED.items()} | {"Cmd+Q": "退出"}
+    # 按键位置对应的虚拟键码（Carbon kVK_*）。
+    KEYS = {**{name: code for code, name in enumerate(
+                "A S D F H G Z X C V ? B Q W E R Y T 1 2 3 4 6 5 ? 9 7 ? 8 0 ? O U ? I P".split()) if name != "?"},
+            "L": 37, "J": 38, "K": 40, "N": 45, "M": 46,
+            **{f"F{k + 1}": code for k, code in enumerate(
+                (122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90))},
+            "Space": 49, "Tab": 48, "Enter": 36, "Backspace": 51, "Insert": 114, "Delete": 117, "Home": 115,
+            "End": 119, "PgUp": 116, "PgDn": 121, "Left": 123, "Right": 124, "Down": 125, "Up": 126}
+else:
+    KEYS = {**{chr(k): k for k in range(65, 91)},
+            **{str(k): 48 + k for k in range(10)},
+            **{f"F{k}": 111 + k for k in range(1, 25)},
+            "Space": 32, "Tab": 9, "Enter": 13, "Backspace": 8,
+            "Insert": 45, "Delete": 46, "Home": 36, "End": 35,
+            "PgUp": 33, "PgDn": 34, "Left": 37, "Up": 38, "Right": 39, "Down": 40}
+_MODIFIERS = {"Alt": 1, "Ctrl": 2, "Shift": 4, "Cmd": 8}
+
+
+def _held(event):
+    """按住的修饰键名称，按显示顺序。Qt 在 macOS 上把 ⌘ 报成 Control，把 ⌃ 报成 Meta。"""
+    Modifier = Qt.KeyboardModifier
+    flags = ((("Cmd", Modifier.ControlModifier), ("Ctrl", Modifier.MetaModifier)) if MAC
+             else (("Ctrl", Modifier.ControlModifier),)) + (
+                 ("Alt", Modifier.AltModifier), ("Shift", Modifier.ShiftModifier))
+    return [name for name, flag in flags if event.modifiers() & flag]
 
 
 def parse(value):
-    """返回 (修饰键, Windows 虚拟键码)；修饰键为 Alt 1、Ctrl 2、Shift 4。"""
-    parts = value.split("+")
-    modifiers = sum({"Ctrl": 2, "Alt": 1, "Shift": 4}[part] for part in parts[:-1])
-    return modifiers, KEYS[parts[-1]]
+    """返回 (修饰键, 系统虚拟键码)；修饰键为 Alt 1、Ctrl 2、Shift 4、Cmd 8。"""
+    *modifiers, key = value.split("+")
+    return sum(_MODIFIERS[name] for name in modifiers), KEYS[key]
 
 
 def text(settings, action):
@@ -44,26 +65,18 @@ def text(settings, action):
 
 
 def matches(event, value):
-    if sys.platform != "win32" or not event.nativeVirtualKey():
-        portable = value.replace("PgDn", "PgDown").replace("Enter", "Return")
-        return QKeySequence(event.keyCombination()) == QKeySequence(portable)
-    # 按键码比较，Shift 改变字符时仍能匹配。
-    Modifier = Qt.KeyboardModifier
-    held = sum(value for flag, value in ((Modifier.ControlModifier, 2), (Modifier.AltModifier, 1),
-                                         (Modifier.ShiftModifier, 4)) if event.modifiers() & flag)
-    return (held, event.nativeVirtualKey()) == parse(value)
+    if not event.nativeVirtualKey() and not event.nativeModifiers():    # 不是来自键盘的事件
+        names = {"PgDn": "PgDown", "Enter": "Return"} | ({"Cmd": "Ctrl", "Ctrl": "Meta"} if MAC else {})
+        return QKeySequence(event.keyCombination()) == QKeySequence(
+            "+".join(names.get(part, part) for part in value.split("+")))
+    # 按键码比较，Shift 或 Option 改变字符时仍能匹配。
+    return (sum(_MODIFIERS[name] for name in _held(event)), event.nativeVirtualKey()) == parse(value)
 
 
 def from_event(event):
     """把按键事件写成 Ctrl+Alt+N 这样的文字；只按了修饰键或不支持的键时返回 None。"""
-    # shortcut: 只认 Windows 键码，移植 macOS 时补上 Qt 键码。
     key = next((name for name, code in KEYS.items() if code == event.nativeVirtualKey()), None)
-    if key is None:
-        return None
-    Modifier = Qt.KeyboardModifier
-    held = [name for flag, name in ((Modifier.ControlModifier, "Ctrl"), (Modifier.AltModifier, "Alt"),
-                                    (Modifier.ShiftModifier, "Shift")) if event.modifiers() & flag]
-    return "+".join([*held, key])
+    return None if key is None else "+".join([*_held(event), key])
 
 
 def conflict(settings, action, value):
@@ -75,6 +88,7 @@ def conflict(settings, action, value):
     for shortcut, label in RESERVED.items():
         if parse(shortcut) == parsed:
             return f"此快捷键与正文已有的“{label}”快捷键冲突，请换一个组合键。"
-    if not parsed[0] & 3 and not 112 <= parsed[1] <= 135:
-        return "请使用 Ctrl / Alt 组合键，或 F1–F24 功能键。"
+    if not parsed[0] & 11 and not (value[-1:].isdigit() and value.split("+")[-1].startswith("F")):
+        return ("请使用 Cmd / Ctrl / Alt 组合键，或 F1–F20 功能键。" if MAC
+                else "请使用 Ctrl / Alt 组合键，或 F1–F24 功能键。")
     return None

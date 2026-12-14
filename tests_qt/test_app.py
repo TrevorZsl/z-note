@@ -1,5 +1,4 @@
 """双栏、标题、菜单、淡入淡出、迁移和应用层的测试，全部使用临时数据目录。"""
-import ctypes
 import json
 import os
 import tempfile
@@ -202,8 +201,7 @@ class LayerTests(EditorCase):
                               (bottom, "normal"), (pin, "top"), (bottom, "bottom")):
             QTest.mouseClick(button, Qt.MouseButton.LeftButton)
             self.assertEqual(self.window.note["z"], state)
-            topmost = ctypes.windll.user32.GetWindowLongW(int(self.window.winId()), -20) & 0x8
-            self.assertEqual(bool(topmost), state == "top")
+            self.assertEqual(platform.is_topmost(self.window), state == "top")
 
 
     def test_bottom_note_can_always_be_raised(self):
@@ -213,7 +211,7 @@ class LayerTests(EditorCase):
             window.reveal()
             window.activateWindow()
             window.reveal_from_dock_mode()
-            self.assertTrue(ctypes.windll.user32.GetWindowLongW(int(window.winId()), -20) & 0x8)
+            self.assertTrue(platform.is_topmost(window))
             window.conceal()
 
 

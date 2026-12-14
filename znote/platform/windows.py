@@ -76,6 +76,7 @@ NOSIZE, NOMOVE, NOZORDER, NOACTIVATE = 0x0001, 0x0002, 0x0004, 0x0010
 STAY = NOSIZE | NOMOVE | NOACTIVATE
 HWND_TOP, HWND_BOTTOM, HWND_TOPMOST, HWND_NOTOPMOST = 0, 1, -1, -2
 
+INSTALLS_UPDATES = True
 _guard = None   # 正在运行的 BottomGuard
 
 
@@ -86,6 +87,14 @@ def animations_enabled():
 
 def default_dpi():
     return round(QGuiApplication.primaryScreen().logicalDotsPerInch())
+
+
+def screen_top():
+    return 0
+
+
+def handle_system_quit(_quit):
+    """Windows 没有统一的退出命令，只能从托盘退出。"""
 
 
 def round_window(widget, small=False):
@@ -170,6 +179,10 @@ def move_windows(batch):
 def unpin(widget):
     """从置顶层放回普通层。"""
     _user32.SetWindowPos(int(widget.winId()), HWND_NOTOPMOST, 0, 0, 0, 0, STAY)
+
+
+def is_topmost(widget):
+    return bool(_user32.GetWindowLongPtrW(int(widget.winId()), -20) & 0x8)
 
 
 def activate(widget):

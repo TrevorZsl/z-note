@@ -3,9 +3,11 @@ import json
 import os
 from datetime import datetime
 import shutil
+import sys
 
 
-DATA_DIR = os.path.join(os.environ.get("APPDATA", "."), "z-note")
+DATA_DIR = (os.path.expanduser("~/Library/Application Support/z-note") if sys.platform == "darwin"
+            else os.path.join(os.environ.get("APPDATA", "."), "z-note"))
 DATA_FILE = os.path.join(DATA_DIR, "notes.json")
 BACKUP_DIR = os.path.join(DATA_DIR, "backup")
 

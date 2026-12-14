@@ -8,21 +8,20 @@ if sys.platform == "win32":
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "0")
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QFontDatabase, QInputMethodEvent, QMouseEvent, QTextCharFormat
+from PySide6.QtGui import QInputMethodEvent, QMouseEvent, QTextCharFormat
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from bundled_fonts import CLASSIC_FAMILY, FONT_DIR
-from znote import hotkeys, motion
+from znote import fonts, hotkeys, motion
 from znote.editor import BODY_PAD_Y, EditorStyle, Row, from_utf16, to_utf16
 from znote.note_window import NoteWindow
 from znote.popups import set_ui_font
 from znote.visibility import NoteMotion
 
 app = QApplication.instance() or QApplication([])
-QFontDatabase.addApplicationFont(str(FONT_DIR / "classic.ttf"))
-STYLE = EditorStyle([CLASSIC_FAMILY], 11, 96)
-set_ui_font([CLASSIC_FAMILY], 96)
+fonts.load_fonts()
+STYLE = EditorStyle(fonts.families("classic"), 11, 96)
+set_ui_font(fonts.families("classic"), 96)
 
 
 def line(kind, text="", checked=False):

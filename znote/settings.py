@@ -8,12 +8,12 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
-from bundled_fonts import FONT_CHOICES
 import storage
 import updater
 from version import APP_VERSION
 
 from . import hotkeys, platform
+from .fonts import FONT_CHOICES
 from .panel import INK, QUIET, STRONG, TEXT, CheckBox, Panel, ScrollView, Text, pointer_work_area, ui_scale
 from .popups import NOTE_BG, NOTE_BORDER, Button, Control, MessageBox, Tooltip
 
@@ -325,7 +325,8 @@ class UpdateRow(QWidget):
         self.details.installEventFilter(self)
         self.link = Text(self, "查看发布页↗", 9, QUIET, clicked=lambda: webbrowser.open(updater.RELEASES_URL))
         self.progress = _Progress(self, 9)
-        self.choices = ("点击检查正式版本更新。",)
+        self.choices = (("点击检查正式版本更新。",) if platform.INSTALLS_UPDATES
+                        else ("请到发布页下载新版本。",))
         if app.update_checked:
             self.show_available(app.available_update)
 
@@ -369,6 +370,13 @@ class UpdateRow(QWidget):
             center(self.progress, 0)
             center(cancel, room + 12)
             center(link, width - link.width())
+            self.resize(width, height)
+            return
+        if not platform.INSTALLS_UPDATES:
+            button.hide()
+            center(link, width - link.width())
+            self.status.set_text(self._fit_text(width - link_width))
+            center(self.status, 0)
             self.resize(width, height)
             return
         room, x = width - button.width() - 12, button.width() + 12

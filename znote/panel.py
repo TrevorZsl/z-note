@@ -154,6 +154,10 @@ class ScrollView(QWidget):
         if not self.overflowing:
             self.stop_wheel()
             return
+        if not event.pixelDelta().isNull():   # 触控板自带惯性，直接跟手
+            self.stop_wheel()
+            self.set_scroll(self.scroll - event.pixelDelta().y())
+            return
         distance = -event.angleDelta().y() / 120 * motion.WHEEL_POINTS * _ui["dpi"] / 72
         if distance * self._remaining < 0:
             self._remaining = 0.0   # 反向滚动时丢弃尚未走完的旧方向

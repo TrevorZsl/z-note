@@ -89,6 +89,7 @@ class _Tip(QWidget):
                          | Flag.WindowTransparentForInput | Flag.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self._text, self.source = text, widget
         self._flags = Qt.AlignmentFlag.AlignCenter
         self.setFont(ui_font(9))

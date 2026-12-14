@@ -104,6 +104,7 @@ class SettingsTests(SettingsCase):
         self.assertFalse(window.boot.checked)
         self.assertFalse(self.instance.data["settings"]["autostart"])
 
+    @unittest.skipUnless(sys.platform == "win32", "注册表只在 Windows 上有")
     def test_registry_is_untouched_when_running_from_source(self):
         with patch("znote.platform.windows.winreg") as registry:
             platform.set_autostart(True)
@@ -117,6 +118,16 @@ class SettingsTests(SettingsCase):
         self.assertIsNone(self.instance.settings_window)
         self.instance.open_settings()
         self.assertIsNot(self.instance.settings_window, window)
+
+
+    def test_release_link_replaces_updates_where_installers_are_unavailable(self):
+        with patch.object(platform, "INSTALLS_UPDATES", False):
+            window = self.open_settings()
+            row = window.update_row
+            updater.check_update.assert_not_called()
+            self.assertFalse(row.button.isVisible())
+            self.assertTrue(row.link.isVisible())
+            self.assertEqual(row.status.text, "请到发布页下载新版本。")
 
 
 class HotkeyTests(SettingsCase):
@@ -158,7 +169,7 @@ class HotkeyTests(SettingsCase):
         self.open_settings()
         instance = self.instance
         before = dict(instance.data["settings"]), instance._hotkeys.active()
-        for value in (instance.hotkey_text("hide"), "Ctrl+C", "Shift+A"):
+        for value in (instance.hotkey_text("hide"), "Cmd+C" if hotkeys.MAC else "Ctrl+C", "Shift+A"):
             self.assertTrue(instance.update_hotkey("new", value), value)
         with patch.object(instance._hotkeys, "register", return_value=False):
             self.assertIn("占用", instance.update_hotkey("new", self.FREE))
@@ -192,9 +203,10 @@ class HotkeyTests(SettingsCase):
         fake.taken = ()
         self.assertIsNone(instance.reset_hotkeys())
         self.assertEqual(bound, {action: default for action, (_, default) in hotkeys.GLOBAL.items()})
-        self.assertEqual(instance.hotkey_text("convert"), "Ctrl+Shift+L")
+        self.assertEqual(instance.hotkey_text("convert"), hotkeys.LOCAL["convert"][1])
 
 
+@unittest.skipUnless(platform.INSTALLS_UPDATES, "这个系统不提供自动更新")
 class UpdateTests(SettingsCase):
     def found(self):
         window = self.open_settings(available=RELEASE)

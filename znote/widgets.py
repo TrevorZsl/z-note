@@ -3,15 +3,19 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPixmap
 from PySide6.QtWidgets import QWidget
 
 ICON_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "assets" / "icons"
 
 
 def load_icon(name, size=22, state="normal"):
-    return QPixmap(str(ICON_DIR / f"{name}-{state}.png")).scaled(
-        size, size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    ratio = QGuiApplication.instance().devicePixelRatio()   # Windows 按物理像素绘制，始终为 1
+    icon = QPixmap(str(ICON_DIR / f"{name}-{state}.png")).scaled(
+        round(size * ratio), round(size * ratio), Qt.AspectRatioMode.IgnoreAspectRatio,
+        Qt.TransformationMode.SmoothTransformation)
+    icon.setDevicePixelRatio(ratio)
+    return icon
 
 
 class ToolButton(QWidget):
@@ -54,7 +58,8 @@ class ToolButton(QWidget):
             painter.setBrush(fill)
             painter.drawRoundedRect(QRectF(self.rect()), 7, 7)
         icon = self._active_icon if self._active else self._normal
-        painter.drawPixmap(QPointF((self.height() - icon.width()) / 2, (self.height() - icon.height()) / 2 + 1), icon)
+        size = icon.deviceIndependentSize()
+        painter.drawPixmap(QPointF((self.height() - size.width()) / 2, (self.height() - size.height()) / 2 + 1), icon)
 
 
 class VerticalThumb(QWidget):
