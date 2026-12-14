@@ -42,12 +42,16 @@ class HistoryTests(AppCase):
     def confirm(self, answer=0):
         return patch.object(history.MessageBox, "ask", return_value=answer)
 
-    def test_groups_by_note_newest_first_and_tells_same_names_apart(self):
+    def test_groups_by_note_newest_first_with_edit_time_under_every_title(self):
         window = self.open_history(self.archives)
         self.assertEqual(list(window.rows), ["test", "gone", "solo"])
         self.assertEqual([window.rows[key].name for key in window.rows], ["同名", "同名", "无标题"])
-        self.assertEqual(window.rows["test"].detail, " · 2026-01-01 08:00:00")
-        self.assertIsNone(window.rows["solo"].detail)
+        self.assertEqual(window.rows["test"].detail, "2026-01-01 08:00:00")
+        self.assertEqual(window.rows["solo"].detail, "编辑时间未知")
+        for row in window.rows.values():
+            (title_x, title_y, *_), (time_x, time_y, *_) = row._parts
+            self.assertEqual(time_x, title_x)
+            self.assertGreater(time_y, title_y)
         self.assertEqual([r["clearedAt"][:10] for r in window.groups["test"]], ["2026-01-04", "2026-01-02"])
 
     def test_delete_one_group_keeps_same_named_note_and_others(self):

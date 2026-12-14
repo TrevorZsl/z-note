@@ -1,6 +1,4 @@
 """清除记录与回收站窗口：左侧列表，右侧预览，可还原、永久删除和批量管理。"""
-from collections import Counter
-
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
@@ -44,42 +42,23 @@ class Pane(QWidget):
 
 
 class Row(Control):
-    """列表里的一组记录。回收站把编辑时间放在标题下面，同名的清除记录放在右边。"""
+    """列表里的一组记录：标题，下面是便签的编辑时间。"""
+    LEFT = 5    # 勾选框的左边
 
     def __init__(self, parent, window, key, name, detail):
         self._window, self.key, self.name, self.detail = window, key, name, detail
         super().__init__(parent, 10)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
-    @property
-    def _recycled(self):
-        return self._window.mode == "deletedNotes"
-
-    @property
-    def _left(self):
-        """勾选框的左边；文字在批量管理时向右让出勾选框。"""
-        return 5 if self._recycled else 6
-
     def fit(self, width):
         title, small = self.metrics(), QFontMetrics(ui_font(9))
-        x = self._left + (30 if self._window.batch else 0) + 3
-        room = width - x - self._left - 5
-        if self._recycled:
-            names, details = wrap(self.name, self.font(), room), wrap(self.detail, ui_font(9), room)
-            split = 2 + len(names) * title.height() + 6
-            height = split + len(details) * small.height() + 6 + 2
-            self._parts = [(x, 5, names, TEXT, 10), (x, split + 3, details, INK, 9)]
-        elif self.detail is None:
-            names = wrap(self.name, self.font(), room)
-            height = len(names) * title.height() + 6
-            self._parts = [(x, 3, names, TEXT, 10)]
-        else:
-            names = wrap(self.name, self.font(), width // 2)
-            beside = x + round(max(span for _, span in names)) + 6
-            details = wrap(self.detail, self.font(), width - beside - self._left - 5)
-            height = max(len(names), len(details)) * title.height() + 6
-            self._parts = [(left, (height - len(rows) * title.height()) // 2, rows, color, 10)
-                           for left, rows, color in ((x, names, TEXT), (beside, details, INK))]
+        # 批量管理时向右让出勾选框。
+        x = self.LEFT + (30 if self._window.batch else 0) + 3
+        room = width - x - self.LEFT - 5
+        names, details = wrap(self.name, self.font(), room), wrap(self.detail, ui_font(9), room)
+        split = 2 + len(names) * title.height() + 6
+        height = split + len(details) * small.height() + 6 + 2
+        self._parts = [(x, 5, names, TEXT, 10), (x, split + 3, details, INK, 9)]
         self.resize(width, height)
         self.update()
         return height
@@ -87,7 +66,7 @@ class Row(Control):
     def mousePressEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
             return
-        x, y = event.position().x() - self._left, event.position().y() - (self.height() - BOX) / 2
+        x, y = event.position().x() - self.LEFT, event.position().y() - (self.height() - BOX) / 2
         if self._window.batch and 0 <= x <= BOX + 2 and -1 <= y <= BOX + 1:
             self._window.check(self.key, self.key not in self._window.checked)
         else:
@@ -101,7 +80,7 @@ class Row(Control):
             painter.setBrush(QColor(SELECTED))
             painter.drawRoundedRect(QRectF(self.rect()), 6, 6)
         if self._window.batch:
-            draw_checkbox(painter, QRectF(self._left + 1, (self.height() - BOX) // 2, BOX, BOX),
+            draw_checkbox(painter, QRectF(self.LEFT + 1, (self.height() - BOX) // 2, BOX, BOX),
                           self.key in self._window.checked)
         for x, y, rows, color, points in self._parts:
             painter.setFont(ui_font(points))
@@ -250,15 +229,12 @@ class HistoryWindow(Panel):
         self.groups = {}
         for record in sorted(reversed(data[mode]), key=lambda record: record.get(stamp, ""), reverse=True):
             self.groups.setdefault(record[field], []).append(record)
-        names = {}
+        info = {}
         for key, group in self.groups.items():
             source = sources.get(key, group[0])
             edited = source.get("editedAt") or ""
-            names[key] = source.get("title") or "无标题", edited.split(".")[0].replace("T", " ") or "编辑时间未知"
-        titles = Counter(name for name, _ in names.values())
-        # 清除记录只有重名时才需要用编辑时间区分。
-        return {key: (name, edited if mode == "deletedNotes" else " · " + edited if titles[name] > 1 else None)
-                for key, (name, edited) in names.items()}
+            info[key] = source.get("title") or "无标题", edited.split(".")[0].replace("T", " ") or "编辑时间未知"
+        return info
 
     def refresh(self):
         info = self._load()
