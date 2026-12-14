@@ -5,7 +5,7 @@ import os
 import uuid
 
 from PySide6.QtCore import QObject, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QCursor, QFont, QFontDatabase, QGuiApplication, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QCursor, QFont, QFontDatabase, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from bundled_fonts import CLASSIC_FAMILY, FONT_CHOICES, FONT_DIR, FONT_FAMILIES, FONT_FILES
@@ -14,6 +14,7 @@ from version import APP_VERSION
 
 from . import hotkeys, motion, platform
 from . import lines as ops
+from .dock import SideDock
 from .editor import EditorStyle
 from .note_window import NoteWindow
 from .popups import MessageBox, set_ui_font
@@ -98,8 +99,12 @@ class App(QObject):
         self.notes = {}
         self._cascade = 0
         self.motion = NoteMotion(self)
+        self.dock = None
+        self._dock_refresh = QTimer(self, singleShot=True, interval=0, timeout=self._refresh_dock)
         self._save = QTimer(self, singleShot=True, interval=700, timeout=self.save_now)
         self._restore_notes(show_welcome=first_launch)
+        self.dock = SideDock(self)
+        self.request_dock_refresh()
         self._guard = platform.BottomGuard(self.notes.values, self)
         if changed:
             self.save_now()
@@ -153,9 +158,10 @@ class App(QObject):
         window = self.notes[note["id"]] = NoteWindow(self, note, self.style, transparent=transparent)
         return window
 
-    def new_note(self, *, animate=False):
-        offset = 24 * (self._cascade % 6)
-        self._cascade += 1
+    def new_note(self, *, animate=False, cascade=True):
+        """cascade：连续新建时依次错开；全局快捷键新建则正好落在光标处。"""
+        offset = 24 * (self._cascade % 6) if cascade else 0
+        self._cascade += cascade
         cursor, screen = QCursor.pos(), QGuiApplication.primaryScreen().geometry()
         settings = self.data["settings"]
         note = {"id": str(uuid.uuid4()),
@@ -175,10 +181,12 @@ class App(QObject):
         return window
 
     def animate_note(self, window, visible):
-        self.motion.change(window, visible, duration=motion.NOTE_SINGLE, temporary_raise=visible)
+        self.motion.change(window, visible, duration=motion.NOTE_SINGLE, temporary_raise=visible,
+                           offset=self.dock.motion_offset(window.note["id"], self.motion.rect(window)))
         if visible:
             platform.activate(window)
         self.schedule_save()
+        self.request_dock_refresh()
 
     def show_all(self, *, animate=False):
         if animate:
@@ -193,6 +201,31 @@ class App(QObject):
     def hide_all(self):
         self.motion.change_all(self.notes.values(), False)
         self.schedule_save()
+        self.request_dock_refresh()
+
+    # ---- 收纳 ----
+    def request_dock_refresh(self):
+        self._dock_refresh.start()
+
+    def _refresh_dock(self):
+        self.dock.refresh()
+
+    def toggle_docked_note(self, note_id):
+        window = self.notes.get(note_id)
+        if window is not None:
+            self.animate_note(window, not window.note.get("visible", True))
+
+    def toggle_side_dock(self):
+        self.motion.finish_all()
+        enabled = not self.data["settings"].get("sideDock", True)
+        self.data["settings"]["sideDock"] = enabled
+        for window in self.notes.values():
+            window.cancel_dock_reveal()
+            if not enabled:
+                window.reveal_from_dock_mode()
+        self._dock_action.setChecked(enabled)
+        self.schedule_save()
+        self.request_dock_refresh()
 
     def set_opacity(self, percent):
         self.motion.finish_all()
@@ -261,22 +294,28 @@ class App(QObject):
             del self.notes[identity]
             window.hide()
             window.deleteLater()
+            self.request_dock_refresh()
 
     # ---- 托盘与快捷键 ----
     def hotkey_text(self, action):
         return hotkeys.text(self.data["settings"], action)
 
     def _hotkey_pressed(self, action):
-        {"new": lambda: self.new_note(animate=True), "hide": self.hide_all,
+        {"new": lambda: self.new_note(animate=True, cascade=False), "hide": self.hide_all,
          "show": lambda: self.show_all(animate=True)}[action]()
 
     def _start_tray(self):
         self._menu = QMenu()
-        for label, action in (("新建便签", "new"), ("显示所有便签", "show"), ("隐藏所有便签", "hide")):
-            item = QAction(f"{label}  {self.hotkey_text(action)}", self._menu)
-            item.triggered.connect(lambda _checked=False, name=action: self._hotkey_pressed(name))
-            self._menu.addAction(item)
+        for label, action, run in (("新建便签", "new", lambda: self.new_note(animate=True)),
+                                   ("显示所有便签", "show", lambda: self.show_all(animate=True)),
+                                   ("隐藏所有便签", "hide", self.hide_all)):
+            self._menu.addAction(f"{label}  {self.hotkey_text(action)}").triggered.connect(
+                lambda _checked=False, run=run: run())
         self._menu.addSeparator()
+        self._dock_action = self._menu.addAction("收纳模式")
+        self._dock_action.setCheckable(True)
+        self._dock_action.setChecked(self.data["settings"]["sideDock"])
+        self._dock_action.triggered.connect(lambda _checked: self.toggle_side_dock())
         self._menu.addAction("退出", self.quit)
         self.tray = QSystemTrayIcon(app_icon(), self)
         self.tray.setToolTip("z-note 便签")
@@ -298,6 +337,8 @@ class App(QObject):
         self.motion.finish_all()
         for window in self.notes.values():
             window.settle()
+        self._dock_refresh.stop()
+        self.dock.stop()
         self.save_now()
         self._guard.stop()
         self._hotkeys.stop()

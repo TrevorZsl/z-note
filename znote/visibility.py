@@ -27,6 +27,13 @@ class NoteMotion(QObject):
         self._timer = QTimer(self, interval=motion.TICK_MS, timerType=Qt.TimerType.PreciseTimer,
                              timeout=self._tick)
 
+    def rect(self, note):
+        """便签保存位置上的矩形，不受进行中的动画影响。"""
+        rect = note.geometry()
+        if note in self._active:
+            rect.moveTo(*self._active[note].origin)
+        return rect
+
     @staticmethod
     def _apply(note, transition, frame):
         note.setWindowOpacity(frame[2])
@@ -69,6 +76,7 @@ class NoteMotion(QObject):
                 note.reveal(temporary_raise=temporary_raise)
             note.repaint()
         else:
+            note.cancel_dock_reveal()
             note.note["visible"] = False
         self._active[note] = transition
         self._apply(note, transition, start)

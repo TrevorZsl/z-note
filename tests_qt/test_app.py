@@ -260,7 +260,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual((data["notes"][0]["z"], data["notes"][0]["opacity"]), ("bottom", .7))
 
 
-class AppTests(unittest.TestCase):
+class AppCase(unittest.TestCase):
     def start(self, *notes, settings=None):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -290,6 +290,8 @@ class AppTests(unittest.TestCase):
         with open(self.file, encoding="utf-8") as file:
             return json.load(file)
 
+
+class AppTests(AppCase):
     def test_first_launch_shows_the_guide(self):
         instance = self.start()
         self.assertEqual([n["title"] for n in instance.data["notes"]], ["使用指南"])

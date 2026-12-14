@@ -40,12 +40,12 @@ class Tooltip(QObject):
             self.hide()
         return False
 
-    @classmethod
-    def hide(cls):
-        if cls._current is not None:
-            cls._current.hide()
-            cls._current.deleteLater()
-            cls._current = None
+    @staticmethod
+    def hide():
+        tip, Tooltip._current = Tooltip._current, None
+        if tip is not None:
+            tip.hide()
+            tip.deleteLater()
 
     def _show(self):
         self.hide()
@@ -54,15 +54,49 @@ class Tooltip(QObject):
             Tooltip._current = _Tip(self._widget, text)
 
 
+class SideTooltip(Tooltip):
+    """收纳栏的提示：停留更久，出现在左侧，长标题换行。"""
+
+    def __init__(self, widget, get_text, work_area):
+        super().__init__(widget, get_text)
+        self._delay.setInterval(800)
+        self._work_area = work_area
+
+    def start(self):
+        self._delay.start()
+
+    def cancel(self):
+        self._delay.stop()
+        if Tooltip._current is not None and Tooltip._current.source is self._widget:
+            self.hide()
+
+    def _show(self):
+        text = self._get_text()
+        if text:
+            self.show_for(self._widget, text, self._work_area())
+
+    @staticmethod
+    def show_for(widget, text, work):
+        Tooltip.hide()
+        Tooltip._current = _Tip(widget, text, work)
+
+
 class _Tip(QWidget):
-    def __init__(self, widget, text):
+    def __init__(self, widget, text, work=None):
+        """work：工作区 (左, 上, 右, 下)，给出时用收纳栏的左侧摆放方式。"""
         Flag = Qt.WindowType
         super().__init__(None, Flag.ToolTip | Flag.FramelessWindowHint | Flag.WindowStaysOnTopHint
                          | Flag.WindowTransparentForInput | Flag.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self._text = text
+        self._text, self.source = text, widget
+        self._flags = Qt.AlignmentFlag.AlignCenter
         self.setFont(ui_font(9))
+        if work is not None:
+            self._flags |= Qt.TextFlag.TextWrapAnywhere
+            self._place_beside(widget.geometry(), work)
+            self.show()
+            return
         width, height = QFontMetrics(self.font()).horizontalAdvance(text) + 24, 30
         origin = widget.mapToGlobal(QPoint())
         x = max(4, origin.x() + widget.width() // 2 - width // 2)
@@ -72,6 +106,19 @@ class _Tip(QWidget):
         self.setGeometry(x, y, width, height)
         self.show()
 
+    def _place_beside(self, anchor, work):
+        work_left, work_top, work_right, work_bottom = work
+        limit = max(1, min(480, work_right - work_left - 48))
+        text = QFontMetrics(self.font()).boundingRect(QRect(0, 0, limit, 1 << 16), int(self._flags), self._text)
+        width, height = text.width() + 26, max(30, text.height() + 12)
+        x, y = anchor.x() - width - 8, anchor.y() + (anchor.height() - height) // 2
+        if x < work_left + 8:
+            x = min(work_right - width - 8, max(work_left + 8, anchor.x() - width + 40))
+            y = anchor.y() - height - 6
+            if y < work_top + 8:
+                y = anchor.y() + anchor.height() + 6
+        self.setGeometry(x, min(work_bottom - height - 8, max(work_top + 8, y)), width, height)
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -79,26 +126,36 @@ class _Tip(QWidget):
         painter.setBrush(NOTE_BG)
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5), 7.5, 7.5)
         painter.setPen(QColor("#3A3F46"))
-        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._text)
+        painter.drawText(self.rect().adjusted(12, 0, -12, 0) if self._flags & Qt.TextFlag.TextWrapAnywhere
+                         else self.rect(), int(self._flags), self._text)
 
 
 class ContextMenu(QWidget):
-    """圆角右键菜单。actions 是 [(文字, 操作)]，shortcuts 把序号对应到右侧的快捷键文字。"""
+    """圆角右键菜单。actions 是 [(文字, 操作)]，shortcuts 把序号对应到右侧的快捷键文字。
 
-    def __init__(self, position, actions, shortcuts, parent):
+    compact：书签用的单项小菜单，右缘贴在 position 左侧并垂直居中；
+    在菜单外再次右键时关闭，并把位置交给 on_right_click。
+    """
+
+    def __init__(self, position, actions, shortcuts, parent, *, compact=False, on_right_click=None, closed=None):
         Flag = Qt.WindowType
         super().__init__(parent, Flag.Popup | Flag.FramelessWindowHint | Flag.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setMouseTracking(True)
         self._actions, self._shortcuts, self._selected = actions, shortcuts, None
+        self._on_right_click, self._closed = on_right_click, closed
+        self._right_pressed = False
         self.setFont(ui_font(10))
         metrics = QFontMetrics(self.font())
         measure = metrics.horizontalAdvance
-        width = max(184, max(measure(label) + (measure(shortcuts[i]) + 32 if i in shortcuts else 0)
-                             for i, (label, _) in enumerate(actions)) + 44)
-        self._row = max(34, metrics.height() + 12)
+        least, least_row, side, padding = (0, 0, 36, 8) if compact else (184, 34, 44, 12)
+        width = max(least, max(measure(label) + (measure(shortcuts[i]) + 32 if i in shortcuts else 0)
+                             for i, (label, _) in enumerate(actions)) + side)
+        self._row = max(least_row, metrics.height() + padding)
         self.resize(width, 16 + self._row * len(actions) + self._lift(len(actions) - 1))
         platform.round_window(self)
+        if compact:
+            position = QPoint(max(0, position.x() - width), max(0, position.y() - self.height() // 2))
         area = self.screen().virtualGeometry()
         self.move(min(position.x(), area.right() + 1 - width),
                   min(position.y(), area.bottom() + 1 - self.height()))
@@ -132,8 +189,20 @@ class ContextMenu(QWidget):
         index = self._at(event.position())
         if event.button() == Qt.MouseButton.LeftButton and index is not None:
             self._activate(index)
+        elif event.button() == Qt.MouseButton.RightButton and self._on_right_click:
+            self._right_pressed = True  # 松开时再关闭；按下就关闭，Qt 会把这次按下转给下面的书签
         else:
             self.close()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton and self._right_pressed:
+            self.close()
+            self._on_right_click(event.globalPosition().toPoint())
+
+    def closeEvent(self, event):
+        if self._closed:
+            closed, self._closed = self._closed, None
+            closed()
 
     def keyPressEvent(self, event):
         Key, count = Qt.Key, len(self._actions)

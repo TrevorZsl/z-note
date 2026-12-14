@@ -36,6 +36,10 @@ for _name, _result, *_arguments in (
         ("SetWindowLongPtrW", _LONG_PTR, wintypes.HWND, ctypes.c_int, _LONG_PTR),
         ("SetWindowPos", wintypes.BOOL, wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
          ctypes.c_int, ctypes.c_int, wintypes.UINT),
+        ("BeginDeferWindowPos", wintypes.HANDLE, ctypes.c_int),
+        ("DeferWindowPos", wintypes.HANDLE, wintypes.HANDLE, wintypes.HWND, wintypes.HWND, ctypes.c_int,
+         ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT),
+        ("EndDeferWindowPos", wintypes.BOOL, wintypes.HANDLE),
         ("SystemParametersInfoW", wintypes.BOOL, wintypes.UINT, wintypes.UINT, wintypes.LPVOID, wintypes.UINT),
         ("DefWindowProcW", _LONG_PTR, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM),
         ("CreateWindowExW", wintypes.HWND, wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
@@ -82,9 +86,9 @@ def default_dpi():
     return round(QGuiApplication.primaryScreen().logicalDotsPerInch())
 
 
-def round_window(widget):
-    """圆角、细边框和阴影交给 DWM。"""
-    corner = ctypes.c_int(2)  # DWMWCP_ROUND
+def round_window(widget, small=False):
+    """圆角、细边框和阴影交给 DWM；small 用于密集的书签，缩小叠加的阴影。"""
+    corner = ctypes.c_int(3 if small else 2)  # DWMWCP_ROUNDSMALL / DWMWCP_ROUND
     _dwmapi.DwmSetWindowAttribute(int(widget.winId()), 33, ctypes.byref(corner), ctypes.sizeof(corner))
 
 
@@ -141,7 +145,23 @@ def apply_z(widget):
 
 
 def lift(widget, topmost=False):
-    _user32.SetWindowPos(int(widget.winId()), HWND_TOPMOST if topmost else HWND_TOP, 0, 0, 0, 0, STAY)
+    hwnd = int(widget.winId())
+    _user32.SetWindowPos(hwnd, HWND_TOPMOST if topmost else HWND_TOP, 0, 0, 0, 0, STAY)
+    if topmost and not _user32.GetWindowLongPtrW(hwnd, -20) & 0x8:
+        # 其他程序恰好同时调整层级时，系统可能把窗口留在普通层。
+        _user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, STAY)
+
+
+def move_windows(batch):
+    """一次提交多个已显示窗口的位置；batch 为 [(窗口, 矩形)]。"""
+    handle = _user32.BeginDeferWindowPos(len(batch)) if batch else None
+    for widget, rect in batch:
+        if handle:
+            handle = _user32.DeferWindowPos(handle, int(widget.winId()), None, *rect.getRect(),
+                                            NOZORDER | NOACTIVATE)
+    if batch and not (handle and _user32.EndDeferWindowPos(handle)):
+        for widget, rect in batch:  # 批量提交失败时逐个移动
+            widget.setGeometry(rect)
 
 
 def activate(widget):
@@ -277,7 +297,8 @@ class BottomGuard(QObject):
         notes = list(self._notes())
         if any(note.temporarily_raised for note in notes) and not self._app_in_front():
             for note in notes:
-                note.temporarily_raised = False
+                if not note.dock_revealing:
+                    note.temporarily_raised = False
         for note in notes:
             if note.note["z"] != "bottom" or not note.note.get("visible", True) or note.resizing:
                 continue

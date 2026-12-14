@@ -7,12 +7,19 @@ WHEEL_TICK_MS = 16
 NOTE_SINGLE = 0.16        # 单张便签显示、隐藏
 NOTE_LOCAL = 0.15         # 全部显隐、新建、启动、设置和回收站窗口
 ROW_REMOVAL = 0.15        # 删除整行收起
+DOCK_HOVER = 0.10         # 书签悬停伸出
+DOCK_OPEN, DOCK_CLOSE = 0.21, 0.16
+DOCK_SCROLL = 0.12
 WHEEL_TIME_CONSTANT = .04
 WHEEL_POINTS = 27         # 每格滚轮 27pt
 
 
 def smoothstep(t):
     return t * t * (3 - 2 * t)
+
+
+def ease_out(t, power):
+    return 1 - (1 - t) ** power
 
 
 def removal_left(t):

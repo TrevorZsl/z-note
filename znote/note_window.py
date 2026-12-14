@@ -237,7 +237,7 @@ class NoteWindow(QWidget):
             button = self.buttons[name] = ToolButton(name, self)
             button.clicked.connect(action)
             Tooltip(button, tip)
-        self.chip = TitleChip(note, title_font, self._touched, self)
+        self.chip = TitleChip(note, title_font, self._renamed, self)
         self.columns = Columns()
         self.editors, self.thumbs = [], []
         self.divider = Divider(self)
@@ -365,9 +365,15 @@ class NoteWindow(QWidget):
         self.note["editedAt"] = datetime.now().isoformat(timespec="microseconds")
         self.app.schedule_save()
 
+    def _renamed(self):
+        self._touched()
+        self.app.request_dock_refresh()
+
     def _edited(self):
         self.refresh_status()
         self._touched()
+        if not self.note.get("title"):
+            self.app.request_dock_refresh()     # 书签显示的是第一行正文
 
     def refresh_status(self):
         self._layout_footer()
@@ -399,7 +405,7 @@ class NoteWindow(QWidget):
 
     def toggle_z(self, state):
         self.app.motion.finish(self)
-        self._cancel_dock_reveal()
+        self.cancel_dock_reveal()
         previous = self.note["z"]
         self.temporarily_raised = False
         self.note["z"] = "normal" if previous == state else state
@@ -412,16 +418,17 @@ class NoteWindow(QWidget):
 
     def conceal(self):
         self.app.motion.finish(self, apply_target=False)
-        self._cancel_dock_reveal()
+        self.cancel_dock_reveal()
         self._cancel_resize()
         self.temporarily_raised = False
         self.note["visible"] = False
         self.hide()
         self.app.schedule_save()
+        self.app.request_dock_refresh()
 
     def reveal(self, temporary_raise=False):
         self.app.motion.finish(self, apply_target=False)
-        self._cancel_dock_reveal()
+        self.cancel_dock_reveal()
         bottom = self.note["z"] == "bottom"
         self.temporarily_raised = temporary_raise and bottom
         self.note["visible"] = True
@@ -433,9 +440,21 @@ class NoteWindow(QWidget):
         platform.apply_z(self)
         if front:
             platform.lift(self)
+        self.app.request_dock_refresh()
 
-    def _cancel_dock_reveal(self):
-        if self._reveal_timer.isActive():
+    def reveal_from_dock_mode(self):
+        """关闭收纳时把便签全部前移一秒，再回到各自的层级。"""
+        self.reveal()
+        self.temporarily_raised = True
+        platform.lift(self, topmost=True)
+        self._reveal_timer.start(1000)
+
+    @property
+    def dock_revealing(self):
+        return self._reveal_timer.isActive()
+
+    def cancel_dock_reveal(self):
+        if self.dock_revealing:
             self._reveal_timer.stop()
             self._end_dock_reveal()
 
