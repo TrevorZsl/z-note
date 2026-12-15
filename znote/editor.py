@@ -480,6 +480,7 @@ class NoteEditor(QWidget):
         self.scroll = y
         self._clamp_scroll()
         if self.scroll != before:
+            self._hover_row = None  # 行已移走，指针再动时重新显示手柄
             self.update()
             self.scrolled.emit()
         return self.scroll != before
@@ -1194,10 +1195,10 @@ class NoteEditor(QWidget):
     def _drag_press(self, point):
         if any(editor.composing for editor in self.columns.editors):
             return
+        source = self._hover_row    # 下面结束动画时可能滚动，会清掉悬停行
         for editor in self.columns.editors:
             editor.finish_removal()
             editor.stop_wheel()
-        source = self._hover_row
         self._pointer = point
         self.columns.drag = {
             "owner": self, "source": source, "destination": self, "target": source, "press": point,

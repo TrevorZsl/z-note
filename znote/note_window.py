@@ -308,6 +308,8 @@ class NoteWindow(QWidget):
         thumb.show()
 
     def _add_todo(self):
+        if self.composing:
+            return  # 否则正在输入的拼音会跟着光标跑到新待办里
         self.activateWindow()
         self.editor.add_todo()
 
@@ -626,6 +628,11 @@ class NoteWindow(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self._end_grab()
+
+    def closeEvent(self, event):
+        if event.spontaneous():     # Alt+F4 等同减号；程序退出时的关闭照常进行
+            event.ignore()
+            self.app.animate_note(self, False)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:

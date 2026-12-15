@@ -93,6 +93,9 @@ class EdgeWindow(QWidget):
         else:
             self.dock.wheel(event.angleDelta().y())
 
+    def closeEvent(self, event):
+        event.ignore()      # 点过之后按 Alt+F4 也不消失
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.translate(0, -self._clipped)

@@ -368,6 +368,7 @@ class App(QObject):
                 for i, line in enumerate(window.note[key]) if line["type"] == "todo" and line["checked"]]
         if not done or window.composing:
             return
+        window.chip.commit()    # 点按钮不会让标题失去焦点，先记下正在输入的标题
 
         def change(data):
             note = next(n for n in data["notes"] if n["id"] == window.note["id"])
@@ -383,6 +384,7 @@ class App(QObject):
 
     def remove_note(self, window):
         self.motion.finish(window)
+        window.chip.commit()
         identity, settings = window.note["id"], self.data["settings"]
         order = settings.get("sideDockOrder", [])
         remaining = [key for key in order if key != identity] if isinstance(order, list) else order
