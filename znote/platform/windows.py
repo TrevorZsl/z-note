@@ -93,6 +93,14 @@ def screen_top():
     return 0
 
 
+def claim_instance(name):
+    """占用单实例互斥量；已有实例时返回 False。安装程序靠同名互斥量判断旧版是否已退出。"""
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.CreateMutexW.restype = wintypes.HANDLE
+    _kernel32.CreateMutexW(None, False, name)    # 句柄不关闭，进程退出时由系统释放
+    return ctypes.get_last_error() != 183   # ERROR_ALREADY_EXISTS
+
+
 def handle_system_quit(_quit):
     """Windows 没有统一的退出命令，只能从托盘退出。"""
 

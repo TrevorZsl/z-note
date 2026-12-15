@@ -51,6 +51,10 @@ class _QuitFilter(QObject):
         return True
 
 
+def claim_instance(_name):
+    return True     # 打包后的 .app 由系统保证只开一个
+
+
 def handle_system_quit(quit):
     """⌘Q、注销和关机先保存再退出；Qt 默认会逐个关闭窗口，被设置窗口拦下后就退不掉。"""
     QCoreApplication.instance().installEventFilter(_QuitFilter(quit))

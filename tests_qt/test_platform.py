@@ -1,5 +1,7 @@
 """两个系统的平台接口是否一致，以及 macOS 的按键和数据目录规则。可在任一系统运行。"""
 import ast
+import os
+import sys
 import importlib.util
 from pathlib import Path
 import unittest
@@ -31,6 +33,13 @@ def load_for(system, path):
 
 
 class PlatformTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "互斥量只在 Windows 上用")
+    def test_second_instance_is_refused(self):
+        from znote.platform import windows
+        name = f"z-note-test-{os.getpid()}"
+        self.assertTrue(windows.claim_instance(name))
+        self.assertFalse(windows.claim_instance(name))
+
     def test_both_platforms_offer_the_same_functions(self):
         self.assertEqual(public_names("windows"), public_names("macos"))
 

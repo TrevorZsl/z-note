@@ -5,13 +5,28 @@
   #error "Build with scripts/package.ps1 -Installer"
 #endif
 
+; TestBuild 只用于在开发机上测试安装和升级：换用独立的标识、互斥量、目录和快捷方式，不碰已安装的正式版。
+#ifdef TestBuild
+  #define AppIdValue "{{5E0D7C1B-9B0E-4C51-A7F0-2B6E3D5A9C41}"
+  #define MutexName "z-note-test-installer-mutex"
+  #define DirName "z-note-test"
+  #define RunValue "z-note-test"
+  #define OutputSuffix "-test"
+#else
+  #define AppIdValue "{{A7DD33A3-341C-4C50-8E9D-6CFC1FB330FC}"
+  #define MutexName "z-note-singleton-mutex"
+  #define DirName "z-note"
+  #define RunValue "z-note"
+  #define OutputSuffix ""
+#endif
+
 [Setup]
-AppId={{A7DD33A3-341C-4C50-8E9D-6CFC1FB330FC}
+AppId={#AppIdValue}
 AppName=z-note
 AppVersion={#AppVersion}
-AppMutex=z-note-singleton-mutex
+AppMutex={#MutexName}
 UninstallDisplayName=z-note 便签
-DefaultDirName={localappdata}\Programs\z-note
+DefaultDirName={localappdata}\Programs\{#DirName}
 AppendDefaultDirName=no
 PrivilegesRequired=lowest
 UsePreviousAppDir=yes
@@ -21,7 +36,7 @@ RestartApplications=no
 DisableProgramGroupPage=yes
 WizardSizePercent=110,100
 OutputDir=..\dist
-OutputBaseFilename=z-note-setup-{#AppVersion}
+OutputBaseFilename=z-note-setup-{#AppVersion}{#OutputSuffix}
 SetupIconFile=..\assets\icons\app.ico
 UninstallDisplayIcon={app}\z-note.exe
 
@@ -35,8 +50,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "..\dist\z-note.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\z-note"; Filename: "{app}\z-note.exe"
-Name: "{autodesktop}\z-note"; Filename: "{app}\z-note.exe"; Tasks: desktopicon
+Name: "{autoprograms}\{#DirName}"; Filename: "{app}\z-note.exe"
+Name: "{autodesktop}\{#DirName}"; Filename: "{app}\z-note.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\z-note.exe"; Description: "{cm:LaunchProgram,z-note}"; Flags: nowait postinstall skipifsilent runascurrentuser; BeforeInstall: PrepareAppLaunch
@@ -57,7 +72,7 @@ begin
     // The old app saves its data before starting Setup, then releases AppMutex on exit.
     for Attempt := 1 to 150 do
     begin
-      if not CheckForMutexes('z-note-singleton-mutex') then
+      if not CheckForMutexes('{#MutexName}') then
         Break;
       Sleep(100);
     end;
@@ -89,5 +104,5 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   // 卸载时清掉开机自启项，避免残留指向已删除 exe 的注册表值
   if CurUninstallStep = usUninstall then
-    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'z-note');
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#RunValue}');
 end;
