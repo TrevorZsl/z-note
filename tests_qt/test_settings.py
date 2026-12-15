@@ -17,6 +17,7 @@ import updater
 from znote import hotkeys, platform
 from znote import app as application
 from znote import settings as settings_module
+from znote.panel import ui_scale
 from znote.popups import Button, ui_font
 from znote.settings import _FontMenu
 
@@ -91,7 +92,9 @@ class SettingsTests(SettingsCase):
         for key in ("system", "classic", "yahei"):
             before = window.pos()
             self.instance.set_font_family(key)
-            self.assertEqual(window.view.height(), window.view.content_height, key)
+            area, margin = window.screen().availableGeometry(), max(8, round(16 * ui_scale()))
+            if window.height() < area.height() - 2 * margin:     # 屏幕放不下时改为滚动
+                self.assertEqual(window.view.height(), window.view.content_height, key)
             self.assertEqual(window.pos(), before, key)
             heights.append(window.height())
         if not hotkeys.MAC:
