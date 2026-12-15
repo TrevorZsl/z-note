@@ -32,7 +32,7 @@ curl.exe --noproxy gitee.com,foruda.gitee.com -sS --connect-timeout 10 --max-tim
 - 确认 `origin` 指向私有源码仓。源码版本在 `version.py` 的 `APP_VERSION`，公开说明在 `releases/<版本>.md`。把版本和说明准备在待发布提交上。确认发布分支和提交，保留工作区里的无关改动。补传用的远端 `main` 也要包含目标版本说明和支持 `source_run` 的工作流。
 - 已有远端标签时，核对它指向的提交（附注标签用 `^{}` 那一行）。以同标签、同提交的原始 `push` 运行继续。已有同名发行版时先查状态和附件。任一平台已正式发布且发现产物冲突时，报告冲突，用新版本处理修复。
 - 查询失败时区分权限、代理和不存在。GitHub 草稿需要有权访问发布仓的登录。Gitee 匿名接口返回 404 时，再用已授权账号查看发布页或已认证 API，确认是否有预览版。沙箱阻止访问本机代理时，用获准联网的终端执行；保留系统代理设置。
-- 纯发版复用已完成的功能回归。现有 Actions 自动运行 `test_updater.py`、`test_storage.py`、`test_app_lifecycle.py` 和 `test_update_ui.py`，保留这道构建检查。无需为了上传再本地重跑全套、重做 UI 回归或先手工打一遍包。新增代码仍按仓库规则验证。安装器或应用内更新本身有改动时，按改动做一次对应的 Windows 冒烟验证；Gitee 仅补传时直接验收附件。
+- 纯发版复用已完成的功能回归。现有 Actions 自动运行 `test_updater.py`、`test_storage.py` 和 `tests_qt` 全部测试，保留这道构建检查。无需为了上传再本地重跑全套、重做 UI 回归或先手工打一遍包。新增代码仍按仓库规则验证。安装器或应用内更新本身有改动时，按改动做一次对应的 Windows 冒烟验证；Gitee 仅补传时直接验收附件。
 
 日常发布沿用源码仓 Actions Secrets 中已配置的 `RELEASE_TOKEN` 和 `GITEE_TOKEN`。前者需要 GitHub 发布仓 `Contents: Read and write`，后者需要 Gitee 发布仓写权限。一次性 Runner 的注册权限来自操作者的 GitHub CLI 登录。令牌留在对应 Secrets 或当前进程变量内。
 
@@ -96,7 +96,7 @@ gh variable delete GITEE_RELEASE_RUNNER -R $sourceRepo
 gh api -X DELETE "repos/$sourceRepo/actions/runners/<runnerId>"
 ~~~
 
-首次全程本机构建时，`setup-python`、`pip` 安装和 Inno Setup 下载都走 GitHub 网络路径，按本节代理配方处理；构建会校验标签与说明、跑 4 个测试套件再打包，本机首次运行盯一遍日志确认各步骤正常。
+首次全程本机构建时，`setup-python`、`pip` 安装和 Inno Setup 下载都走 GitHub 网络路径，按本节代理配方处理；构建会校验标签与说明、跑测试再打包，本机首次运行盯一遍日志确认各步骤正常。
 
 优先复用本机已校验的 `.runtime-deps/gitee-actions-runner`。没有副本时，到私有源码仓 **Settings → Actions → Runners → New self-hosted runner**，按页面提供的 Windows 命令下载、校验、解压。目录若仍在接单，先核对当前任务和注册状态，使用空闲副本。
 

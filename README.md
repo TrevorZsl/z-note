@@ -44,7 +44,7 @@ python -m venv .runtime-deps\qt-venv
 
 使用 `powershell -ExecutionPolicy Bypass -File scripts/package.ps1` 构建包含字体的
 `dist/z-note.exe`，可直接运行；需要安装包时追加 `-Installer`（需 Inno Setup 6）。
-构建环境需要安装 `pyinstaller`、`requirements.txt` 中的依赖。
+构建环境需要安装 `pyinstaller`、`pillow` 和 `requirements-qt.txt` 中的依赖。
 
 ## 检查更新与发布版本
 
