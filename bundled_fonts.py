@@ -7,15 +7,14 @@ import sys
 
 CLASSIC_FAMILY = "ZNote Classic"
 FONT_CHOICES = {
-    "classic": "Times New Roman",
+    "classic": "经典宋体",
     "yahei": "微软雅黑",
-    "simsun": "宋体",
     "system": "电脑默认",
 }
-FONT_FAMILIES = {"classic": CLASSIC_FAMILY, "yahei": "ZNote YaHei", "simsun": "ZNote SimSun"}
+FONT_FAMILIES = {"classic": CLASSIC_FAMILY, "yahei": "ZNote YaHei"}
 FONT_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "assets" / "fonts"
 # Classic's bundled bold face has regular Chinese strokes. Let Windows embolden both scripts.
-FONT_FILES = ("classic.ttf", "yahei.ttf", "yahei-bold.ttf", "simsun.ttf")
+FONT_FILES = ("classic.ttf", "yahei.ttf", "yahei-bold.ttf")
 _loaded = []
 
 

@@ -2359,7 +2359,7 @@ class NoteEditingTests(unittest.TestCase):
         settings = self.app.settings_win = main.SettingsWindow(self.app)
         self.app.root.update()
         call = self.app.root.tk.call
-        for choice in ("yahei", "simsun", "system", "classic"):
+        for choice in ("yahei", "system", "classic"):
             settings._font_family(main.FONT_CHOICES[choice])
             self.app.root.update()
             for value in settings._value_boxes:

@@ -10,7 +10,7 @@ import time
 import uuid
 
 from PySide6.QtCore import QObject, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 import storage
@@ -25,7 +25,7 @@ from .fonts import FONT_CHOICES, families, load_fonts
 from .history import HistoryWindow
 from .note_window import NoteWindow
 from .panel import pointer_work_area
-from .popups import MessageBox, set_ui_font
+from .popups import MessageBox, set_ui_font, ui_font
 from .settings import SettingsWindow
 from .visibility import NoteMotion
 from .widgets import ICON_DIR
@@ -39,18 +39,44 @@ def _line(kind, text=""):
     return {"type": kind, "text": text, "checked": False}
 
 
-def tray_menu_style():
-    """与便签右键菜单同色，间距随系统缩放；macOS 的托盘菜单由系统绘制，不受影响。"""
-    def px(value):
-        return f"{round(value * platform.default_dpi() / 96)}px"
-    return f"""
-        QMenu {{ background: #FFFFFF; color: #2B2F36; padding: {px(6)} {px(5)}; }}
-        QMenu::item {{ padding: {px(8)} {px(18)} {px(8)} {px(12)}; border-radius: {px(7)}; }}
-        QMenu::item:selected {{ background: #F2F3F5; }}
-        QMenu::separator {{ height: 1px; margin: {px(5)} {px(9)}; background: #E2E4E8; }}
-        QMenu::indicator {{ width: {px(16)}; height: {px(16)}; left: {px(10)}; }}
-        QMenu::indicator:checked {{ image: url("{(ICON_DIR / "check-active.png").as_posix()}"); }}
+class TrayMenu(QMenu):
+    """与便签右键菜单同色，间距随系统缩放；macOS 的托盘菜单由系统绘制，不受影响。
+
+    action.data() 是右侧的快捷键：小一号、灰色。Qt 的菜单样式不能单独设置它，所以自己画。
     """
+
+    def refit(self):
+        """换字体或快捷键后重新计算行高和宽度。"""
+        scale = platform.default_dpi() / 96
+
+        def px(value):
+            return f"{round(value * scale)}px"
+        self.setFont(ui_font(10))
+        metrics, small = QFontMetrics(self.font()), QFontMetrics(ui_font(9))
+        pad = max(0, round(28 * scale) - metrics.height()) // 2     # 行高与设置窗口一致
+        self._right = round(18 * scale)
+        self.setStyleSheet(f"""
+            QMenu {{ background: #FFFFFF; color: #2B2F36; padding: {px(6)} {px(5)}; }}
+            QMenu::item {{ padding: {pad}px {self._right}px {pad}px {px(12)}; border-radius: {px(7)}; }}
+            QMenu::item:selected {{ background: #F2F3F5; }}
+            QMenu::separator {{ height: 1px; margin: {px(5)} {px(9)}; background: #E2E4E8; }}
+            QMenu::indicator {{ width: {px(16)}; height: {px(16)}; left: {px(10)}; }}
+            QMenu::indicator:checked {{ image: url("{(ICON_DIR / "check-active.png").as_posix()}"); }}
+        """)
+        # 左右留白（含勾选列）加名称与快捷键的间隔。不能用 sizeHint 推算：它会缓存旧的列宽。
+        self.setMinimumWidth(round((5 + 12 + 16 + 24 + 18 + 5) * scale) + max(
+            metrics.horizontalAdvance(action.text()) + small.horizontalAdvance(action.data())
+            for action in self.actions() if action.data()))
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setFont(ui_font(9))
+        painter.setPen(QColor("#6B7280"))
+        for action in self.actions():
+            if action.data():
+                painter.drawText(self.actionGeometry(action).adjusted(0, 0, -self._right, 0),
+                                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, action.data())
 
 
 def app_icon():
@@ -299,6 +325,7 @@ class App(QObject):
         self._apply_font()
         for window in self.notes.values():
             window.set_style(self.style)
+        self._sync_tray()
         self.schedule_save()
 
     def set_font_size(self, points):
@@ -504,8 +531,7 @@ class App(QObject):
          "show": lambda: self.show_all(animate=True)}[action]()
 
     def _start_tray(self):
-        self._menu = QMenu()
-        self._menu.setStyleSheet(tray_menu_style())
+        self._menu = TrayMenu()
         self._hotkey_actions = {}
         for action, run in (("new", lambda: self.new_note(animate=True, centered=True)),
                             ("show", lambda: self.show_all(animate=True)), ("hide", self.hide_all)):
@@ -527,10 +553,15 @@ class App(QObject):
         self.tray.show()
 
     def _sync_tray(self):
-        gap = "  " if hotkeys.MAC else "\t"     # Windows 上制表符让快捷键靠右对齐
         for action, item in self._hotkey_actions.items():
-            item.setText(f"{hotkeys.LABELS[action]}{gap}{self.hotkey_text(action)}")
+            if hotkeys.MAC:
+                item.setText(f"{hotkeys.LABELS[action]}  {self.hotkey_text(action)}")
+            else:
+                item.setText(hotkeys.LABELS[action])
+                item.setData(self.hotkey_text(action))
         self._settings_action.setText("设置（有更新）…" if self.available_update else "设置…")
+        if not hotkeys.MAC:
+            self._menu.refit()
 
     # ---- 保存与退出 ----
     def schedule_save(self):

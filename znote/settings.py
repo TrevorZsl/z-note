@@ -18,6 +18,7 @@ from .panel import INK, QUIET, STRONG, TEXT, CheckBox, Panel, ScrollView, Text, 
 from .popups import NOTE_BG, NOTE_BORDER, Button, Control, MessageBox, Tooltip
 
 RADIUS = 20
+LINE_HEIGHT = 1.27      # 界面版雅黑的行高与字号之比
 FOCUSED = QColor("#94A3B8")
 LEFT_MIDDLE = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
 
@@ -183,7 +184,9 @@ class FontSelector(Control):
     def refont(self):
         super().refont()
         metrics = self.metrics()
-        self.resize(max(metrics.horizontalAdvance(label) for label in FONT_CHOICES.values()) + 44,
+        # 滑杆与它同宽；最小宽度按字号算，各字体下一致。
+        self.resize(max(round(self.font().pixelSize() * 10.5),
+                        max(metrics.horizontalAdvance(label) for label in FONT_CHOICES.values()) + 44),
                     metrics.height() + 16)
 
     def choose(self, key):
@@ -255,7 +258,8 @@ class HotkeyBox(Control):
         metrics = self.metrics()
         zero = metrics.horizontalAdvance("0")
         columns = math.ceil(metrics.horizontalAdvance("Ctrl+Alt+Shift+Backspace") / zero) + 2
-        self.resize(columns * zero + 16, metrics.height() + 16)
+        # 最小宽度取雅黑下的宽度，各字体下一致。
+        self.resize(max(round(self.font().pixelSize() * 14.6), columns * zero + 16), metrics.height() + 16)
 
     def set_text(self, text):
         self.text = text
@@ -578,15 +582,36 @@ class SettingsWindow(Panel):
         margin = max(8, round(16 * scale))
         self.resize(min(round(480 * scale), area.width() - 2 * margin), 1)
         self.relayout()
-        self.place(self.width(), min(self.view.y() + self.view.content_height + 10, area.height() - 2 * margin), area)
+        self.place(self.width(), self._fitted_height(area, margin), area)
         self.relayout()
         for widget in self.findChildren(QWidget):
             widget.installEventFilter(self)
         self.setFocus()
 
     # ---- 布局 ----
+    def _fitted_height(self, area, margin):
+        return min(self.view.y() + self.view.content_height + 10, area.height() - 2 * margin)
+
+    def refont(self):
+        """各字体行高不同，窗口高度跟着内容变；上边缘不动，底部放不下时才上移。"""
+        super().refont()
+        area, margin = self.screen().availableGeometry(), max(8, round(16 * ui_scale()))
+        height = self._fitted_height(area, margin)
+        self.setFixedSize(self.width(), height)
+        self.move(self.x(), min(self.y(), area.bottom() + 1 - margin - height))
+        self.relayout()
+
+    @staticmethod
+    def _slack(control):
+        """控件比界面版雅黑的行高矮多少；补上后换字体时各行位置基本不变。"""
+        return max(0, round(control.font().pixelSize() * LINE_HEIGHT) - control.metrics().height())
+
+    def _slot(self, control):
+        return control.height() + self._slack(control)
+
     def relayout(self):
-        top = self.layout_header(RADIUS + 4, self.width() - RADIUS - 16, RADIUS) + 10
+        slack = self._slack(self.close_button)
+        top = self.layout_header(RADIUS + 4, self.width() - RADIUS - 16, RADIUS + slack // 2) + slack - slack // 2 + 10
         width = self.width() - 2 * RADIUS - 12      # 始终给滑块留出位置，换行不会来回变化
         self.view.setGeometry(RADIUS, top, width, max(1, self.height() - top - 10))
         self.view.thumb.setGeometry(self.width() - RADIUS - 8, top, 8, self.view.height())
@@ -598,7 +623,7 @@ class SettingsWindow(Panel):
             rules.append(y + 14)
             y += 29
             heading = self.headings[name]
-            height = max(heading.height(), beside.height() if beside else 0)
+            height = max(self._slot(heading), self._slot(beside) if beside else 0)
             heading.move(left, y + (height - heading.height()) // 2)
             if beside:
                 beside.move(left + heading.width() + 16, y + (height - beside.height()) // 2)
@@ -606,8 +631,8 @@ class SettingsWindow(Panel):
 
         section("常规")
         for box in (self.boot, self.startup):
-            box.move(left, y + 4)
-            y += box.height() + 8
+            box.move(left, y + 4 + self._slack(box) // 2)
+            y += self._slot(box) + 8
 
         section("外观")
         inset, value_width = Slider.INSET, self.opacity_value.width() + 4
@@ -615,7 +640,7 @@ class SettingsWindow(Panel):
         labels = max(label.natural for label, *_ in self._appearance) - 6
         controls = min(right - left, rail + value_width)
         stacked = labels + 16 + rail + value_width > right - left
-        height = max(36, self.font_selector.height())
+        height = max(36, self._slot(self.font_selector))
         for label, control, value in self._appearance:
             if stacked:
                 label.move(left, y)
@@ -641,7 +666,7 @@ class SettingsWindow(Panel):
                 box.move(right - box.width(), y)
                 y += box.height()
             else:
-                height = max(label.height(), box.height())
+                height = max(self._slot(label), self._slot(box))
                 label.move(left, y + (height - label.height()) // 2)
                 box.move(right - box.width(), y + (height - box.height()) // 2)
                 y += height
@@ -652,9 +677,10 @@ class SettingsWindow(Panel):
         section("关于与更新")
         heading = self.headings["关于与更新"]
         self.version.move(right - self.version.width(), heading.y() + (heading.height() - self.version.height()) // 2)
-        self.update_row.move(left, y)
+        slack = self._slack(self.update_row.button)
+        self.update_row.move(left, y + slack // 2)
         self.update_row.arrange(right - left)
-        y += self.update_row.height()
+        y += self.update_row.height() + slack
 
         section("数据")
         text = storage.DATA_FILE
@@ -665,7 +691,7 @@ class SettingsWindow(Panel):
             text += "…"
         self.path.set_text(text)
         self.path.move(left, y)
-        y += self.path.height() + 2
+        y += self._slot(self.path) + 2 + round(16 * ui_scale())     # 末尾留白
         self.view.content.rules = rules
         self.view.resize_content(y)
         self.view.content.update()

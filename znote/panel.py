@@ -210,7 +210,7 @@ class Panel(QWidget):
         return top + height
 
     def refont(self):
-        """界面字体切换后更新全部文字，窗口大小不变。"""
+        """界面字体切换后更新全部文字。"""
         for control in self.findChildren(Control):
             control.refont()
             if isinstance(control, Text):

@@ -41,12 +41,12 @@ def unhint_thin_glyphs(font):
 
 def prepare():
     OUTPUT.mkdir(parents=True, exist_ok=True)
+    # Face 1 is Microsoft YaHei UI: same glyphs as face 0, tighter line height.
     for source, family, output, bold in (
         ("msyh.ttc", "ZNote YaHei", "yahei.ttf", False),
         ("msyhbd.ttc", "ZNote YaHei", "yahei-bold.ttf", True),
-        ("simsun.ttc", "ZNote SimSun", "simsun.ttf", False),
     ):
-        font = TTFont(SOURCE / source, fontNumber=0)
+        font = TTFont(SOURCE / source, fontNumber=1)
         rename(font, family, bold).save(OUTPUT / output)
         font.close()
 

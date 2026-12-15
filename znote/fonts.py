@@ -5,8 +5,8 @@ from PySide6.QtGui import QFontDatabase
 
 if sys.platform == "darwin":
     # 不附带微软字体，用风格相近的系统字体代替。
-    FONT_CHOICES = {"classic": "Times New Roman", "yahei": "苹方", "simsun": "宋体", "system": "电脑默认"}
-    _FAMILIES = {"classic": ["Times New Roman", "Songti SC"], "yahei": ["PingFang SC"], "simsun": ["Songti SC"]}
+    FONT_CHOICES = {"classic": "经典宋体", "yahei": "苹方", "system": "电脑默认"}
+    _FAMILIES = {"classic": ["Times New Roman", "Songti SC"], "yahei": ["PingFang SC"]}
     _FILES = ()
 else:
     from bundled_fonts import FONT_CHOICES, FONT_DIR, FONT_FAMILIES, FONT_FILES

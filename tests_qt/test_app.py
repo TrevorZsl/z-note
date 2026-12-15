@@ -265,7 +265,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(hotkeys.text(data["settings"], "hide"), "Ctrl+Alt+J")
 
     def test_current_data_is_left_alone(self):
-        data = {"schemaVersion": 3, "settings": {"fontFamily": "simsun"},
+        data = {"schemaVersion": 3, "settings": {"fontFamily": "yahei"},
                 "notes": [{"id": "a", "z": "bottom", "opacity": .7, "editedAt": "x", "lines": []}]}
         self.assertFalse(application.migrate(data))
         self.assertEqual((data["notes"][0]["z"], data["notes"][0]["opacity"]), ("bottom", .7))

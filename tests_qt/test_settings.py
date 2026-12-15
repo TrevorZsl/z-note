@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtTest import QTest
 
 from test_app import AppCase, line, note, spin
@@ -16,7 +17,7 @@ import updater
 from znote import hotkeys, platform
 from znote import app as application
 from znote import settings as settings_module
-from znote.popups import Button
+from znote.popups import Button, ui_font
 from znote.settings import _FontMenu
 
 RELEASE = updater.Release("9.9.9", "说明", "setup.exe", "url", 10, "sum")
@@ -71,9 +72,35 @@ class SettingsTests(SettingsCase):
         family = instance.style.font.families()[0]
         for control in (window.title, window.font_selector, instance.notes["test"].chip, instance.dock):
             self.assertEqual(control.font().families()[0], family)
+        if not hotkeys.MAC:
+            self.assertEqual(instance._menu.font().families()[0], family)
+            # 连续换字体后，名称和快捷键不重叠。
+            for key in ("yahei", "system", "classic"):
+                instance.set_font_family(key)
+                item = instance._hotkey_actions["show"]
+                needed = (QFontMetrics(instance._menu.font()).horizontalAdvance(item.text())
+                          + QFontMetrics(ui_font(9)).horizontalAdvance(item.data()))
+                self.assertGreater(instance._menu.actionGeometry(item).width(), needed + 60, key)
         self.assertIs(editor.style_, instance.style)
         self.assertIsNot(instance.style, before)
         self.assertEqual(editor.lines, [line("text", "a")])
+
+    def test_window_height_follows_the_font(self):
+        window = self.open_settings(settings={"fontFamily": "yahei"})
+        heights = []
+        for key in ("system", "classic", "yahei"):
+            before = window.pos()
+            self.instance.set_font_family(key)
+            self.assertEqual(window.view.height(), window.view.content_height, key)
+            self.assertEqual(window.pos(), before, key)
+            heights.append(window.height())
+        if not hotkeys.MAC:
+            self.assertLessEqual(max(heights) - min(heights), 10)
+        area = window.screen().availableGeometry()
+        self.instance.set_font_family("classic")
+        window.move(window.x(), area.bottom() - window.height())
+        self.instance.set_font_family("yahei")
+        self.assertTrue(area.contains(window.geometry()))
 
     def test_window_fits_work_area_at_every_scale(self):
         for dpi in (96, 144, 192, 288):
@@ -144,7 +171,8 @@ class HotkeyTests(SettingsCase):
         window.apply_hotkey("show", self.FREE)
         self.assertEqual(window.feedback.text, "快捷键已保存并生效。")
         self.assertEqual(self.saved()["settings"]["showHotkey"], self.FREE)
-        self.assertIn(self.FREE, self.instance._hotkey_actions["show"].text())
+        item = self.instance._hotkey_actions["show"]
+        self.assertIn(self.FREE, item.text() if hotkeys.MAC else item.data())
         QTest.keyClick(box, Qt.Key.Key_Escape)
         self.assertIsNone(window.capturing)
         self.assertTrue(window.isVisible())

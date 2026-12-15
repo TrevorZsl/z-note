@@ -110,7 +110,7 @@ class FontTests(unittest.TestCase):
         win = main.SettingsWindow(self.app)
         self.app.root.update()
         field = win.font_selector
-        self.assertEqual(win.font_choice.get(), "Times New Roman")
+        self.assertEqual(win.font_choice.get(), "经典宋体")
         field.event_generate("<Button-1>")
         self.app.root.update()
         popup = field._popup
@@ -137,7 +137,7 @@ class FontTests(unittest.TestCase):
         row_height = (canvas.winfo_height() - 12) // len(main.FONT_CHOICES)
         canvas.event_generate("<Button-1>", x=20, y=6 + 2 * row_height + row_height // 2)
         self.app.root.update()
-        self.assertEqual(self.app.data["settings"]["fontFamily"], "simsun")
+        self.assertEqual(self.app.data["settings"]["fontFamily"], "system")
         field._open()
         self.app.root.update()
         field._popup.event_generate("<Button-1>", x=-20, y=-20)
@@ -172,7 +172,7 @@ class FontTests(unittest.TestCase):
         title = next(label for label in labels if label.cget("text") == "设置")
         self.assertEqual(family(note.status), main.CLASSIC_FAMILY)
         self.assertEqual(family(title), main.CLASSIC_FAMILY)
-        for choice in ("yahei", "simsun", "system", "classic"):
+        for choice in ("yahei", "system", "classic"):
             win._font_family(FONT_CHOICES[choice])
             self.app.root.update()
             expected = self.app.note_font_family()

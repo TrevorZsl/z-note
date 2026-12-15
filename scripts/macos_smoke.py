@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory() as folder, patch.object(storage, "DATA_DIR", 
     shoot("dock")
     instance.open_settings()
     shoot("settings")
-    for key in ("yahei", "simsun", "system"):
+    for key in ("yahei", "system"):
         instance.set_font_family(key)
         shoot(f"settings-{key}")
     instance.set_font_family("classic")
