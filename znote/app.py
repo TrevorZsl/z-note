@@ -24,9 +24,11 @@ from .editor import EditorStyle
 from .fonts import FONT_CHOICES, families, load_fonts
 from .history import HistoryWindow
 from .note_window import NoteWindow
+from .panel import pointer_work_area
 from .popups import MessageBox, set_ui_font
 from .settings import SettingsWindow
 from .visibility import NoteMotion
+from .widgets import ICON_DIR
 
 
 def _now(timespec="microseconds"):
@@ -35,6 +37,20 @@ def _now(timespec="microseconds"):
 
 def _line(kind, text=""):
     return {"type": kind, "text": text, "checked": False}
+
+
+def tray_menu_style():
+    """与便签右键菜单同色，间距随系统缩放；macOS 的托盘菜单由系统绘制，不受影响。"""
+    def px(value):
+        return f"{round(value * platform.default_dpi() / 96)}px"
+    return f"""
+        QMenu {{ background: #FFFFFF; color: #2B2F36; padding: {px(6)} {px(5)}; }}
+        QMenu::item {{ padding: {px(8)} {px(18)} {px(8)} {px(12)}; border-radius: {px(7)}; }}
+        QMenu::item:selected {{ background: #F2F3F5; }}
+        QMenu::separator {{ height: 1px; margin: {px(5)} {px(9)}; background: #E2E4E8; }}
+        QMenu::indicator {{ width: {px(16)}; height: {px(16)}; left: {px(10)}; }}
+        QMenu::indicator:checked {{ image: url("{(ICON_DIR / "check-active.png").as_posix()}"); }}
+    """
 
 
 def app_icon():
@@ -179,16 +195,28 @@ class App(QObject):
         window = self.notes[note["id"]] = NoteWindow(self, note, self.style, transparent=transparent)
         return window
 
-    def new_note(self, *, animate=False, cascade=True):
-        """cascade：连续新建时依次错开；全局快捷键新建则正好落在光标处。"""
-        offset = 24 * (self._cascade % 6) if cascade else 0
-        self._cascade += cascade
-        cursor, screen = QCursor.pos(), QGuiApplication.primaryScreen().geometry()
+    def _free_center(self, width, height):
+        """鼠标所在屏幕的正中；已有便签正好在那里时依次错开。"""
+        area = pointer_work_area()
+        x, y = area.center().x() - width // 2, area.center().y() - height // 2
+        taken = {(note["x"], note["y"]) for note in self.data["notes"] if note.get("visible", True)}
+        offset = next((step for step in range(0, 144, 24) if (x + step, y + step) not in taken), 0)
+        return x + offset, y + offset
+
+    def new_note(self, *, animate=False, cascade=True, centered=False):
+        """cascade：连续新建时依次错开；全局快捷键新建则正好落在光标处；centered：放在屏幕中间。"""
+        width, height = 440, 477
+        if centered:
+            x, y = self._free_center(width, height)
+        else:
+            offset = 24 * (self._cascade % 6) if cascade else 0
+            self._cascade += cascade
+            cursor, screen = QCursor.pos(), QGuiApplication.primaryScreen().geometry()
+            x = min(cursor.x() + offset, screen.width() - 240)
+            y = min(cursor.y() + offset, screen.height() - 200)
         settings = self.data["settings"]
-        note = {"id": str(uuid.uuid4()),
-                "x": min(cursor.x() + offset, screen.width() - 240),
-                "y": min(cursor.y() + offset, screen.height() - 200),
-                "w": 440, "h": 477, "z": "normal", "opacity": settings["opacity"], "color": settings["color"],
+        note = {"id": str(uuid.uuid4()), "x": x, "y": y, "w": width, "h": height,
+                "z": "normal", "opacity": settings["opacity"], "color": settings["color"],
                 "visible": True, "editedAt": _now(), "lines": [ops.blank("todo")]}
         self.data["notes"].append(note)
         window = self._open(note, transparent=animate)
@@ -477,8 +505,9 @@ class App(QObject):
 
     def _start_tray(self):
         self._menu = QMenu()
+        self._menu.setStyleSheet(tray_menu_style())
         self._hotkey_actions = {}
-        for action, run in (("new", lambda: self.new_note(animate=True)),
+        for action, run in (("new", lambda: self.new_note(animate=True, centered=True)),
                             ("show", lambda: self.show_all(animate=True)), ("hide", self.hide_all)):
             item = self._hotkey_actions[action] = self._menu.addAction("")
             item.triggered.connect(lambda _checked=False, run=run: run())
@@ -489,6 +518,7 @@ class App(QObject):
         self._dock_action.triggered.connect(lambda _checked: self.toggle_side_dock())
         self._menu.addAction("清除记录与回收站…", self.open_history)
         self._settings_action = self._menu.addAction("", self.open_settings)
+        self._menu.addSeparator()
         self._menu.addAction("退出", lambda: self.quit())
         self._sync_tray()
         self.tray = QSystemTrayIcon(app_icon(), self)
@@ -497,8 +527,9 @@ class App(QObject):
         self.tray.show()
 
     def _sync_tray(self):
+        gap = "  " if hotkeys.MAC else "\t"     # Windows 上制表符让快捷键靠右对齐
         for action, item in self._hotkey_actions.items():
-            item.setText(f"{hotkeys.LABELS[action]}  {self.hotkey_text(action)}")
+            item.setText(f"{hotkeys.LABELS[action]}{gap}{self.hotkey_text(action)}")
         self._settings_action.setText("设置（有更新）…" if self.available_update else "设置…")
 
     # ---- 保存与退出 ----

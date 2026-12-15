@@ -16,6 +16,7 @@ from test_editor import EditorCase, app, line, note
 import storage
 from znote import hotkeys, platform, visibility
 from znote import app as application
+from znote.panel import pointer_work_area
 from znote.popups import ContextMenu
 
 
@@ -329,6 +330,18 @@ class AppTests(AppCase):
         spin(.3)
         self.assertFalse(window.isVisible())
         self.assertFalse(instance.data["notes"][0]["visible"])
+
+    def test_tray_new_note_is_centered_while_the_hotkey_uses_the_cursor(self):
+        instance = self.start(note([line("text", "a")]))
+        area = pointer_work_area()
+        with patch.object(application.QCursor, "pos", return_value=QPoint(300, 200)):
+            instance._hotkey_actions["new"].trigger()
+            instance._hotkey_actions["new"].trigger()
+            instance._hotkey_pressed("new")
+        first, second, third = instance.data["notes"][1:]
+        self.assertEqual((first["x"], first["y"]), (area.center().x() - 220, area.center().y() - 238))
+        self.assertEqual((second["x"], second["y"]), (first["x"] + 24, first["y"] + 24))
+        self.assertEqual((third["x"], third["y"]), (300, 200))
 
     def test_startup_does_not_put_the_caret_in_a_note(self):
         window = self.start(note([line("text", "a")])).notes["test"]
