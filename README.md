@@ -1,25 +1,27 @@
 # z-note
 
-Windows 桌面便签工具，使用 Python、Tkinter 和系统托盘运行。支持普通文本与待办混排、中文输入、置顶、隐藏、快捷键、已完成记录和回收站。
+Windows 桌面便签工具，使用 Python 和 PySide6 运行。支持普通文本与待办混排、中文输入、置顶、隐藏、快捷键、已完成记录和回收站。
 
 ## 安装与启动
 
-当前验证环境为 Windows、Python 3.12。Python 需要包含 Tkinter，可用以下命令检查安装：
+当前验证环境为 Windows、Python 3.12。在项目目录建立独立环境并安装依赖：
 
 ```powershell
-python -m tkinter
-python -m pip install -r requirements.txt
+python -m venv .runtime-deps\qt-venv
+.runtime-deps\qt-venv\Scripts\python -m pip install -r requirements-qt.txt
 ```
 
 安装依赖后，双击 `启动.bat`。也可以在项目目录运行：
 
 ```powershell
-python main.py
+.runtime-deps\qt-venv\Scripts\python -m znote
 ```
+
+开发和测试时加 `--data-dir <隔离目录>`，不会读写日常便签。
 
 日常更新代码后，从托盘菜单选择“退出”，再双击 `启动.bat`。关闭或隐藏便签窗口不等于退出软件。重复启动时会提示已有实例运行。
 
-`启动.bat` 优先使用 PATH 中的 `pythonw.exe`，找不到时尝试已有的 Codex Python 运行时；这是现有启动方式。设置中的开机启动直接启动 `main.py`。
+`启动.bat` 用 `.runtime-deps\qt-venv` 里的 `pythonw.exe` 运行 `scripts\qt_entry.py`（PySide6 新版），读写日常便签。从源码运行新版不会改开机启动项，只有安装版会。需要退回旧版时，从托盘退出新版，再运行 `python main.py`；两版读写同一份便签数据。
 
 ## 文字与待办转换
 

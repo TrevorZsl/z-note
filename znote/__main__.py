@@ -1,4 +1,4 @@
-"""入口：python -m znote --data-dir <隔离目录>"""
+"""入口：python -m znote；开发和测试时加 --data-dir <隔离目录>，不碰真实便签。"""
 import argparse
 import hashlib
 import os
@@ -12,9 +12,7 @@ import storage
 
 def main():
     parser = argparse.ArgumentParser(prog="znote")
-    # 切换正式入口前，Windows 上只允许使用隔离数据，不碰正在使用的便签。macOS 没有旧版数据。
-    parser.add_argument("--data-dir", required=sys.platform == "win32" and not getattr(sys, "frozen", False),
-                        help="隔离的便签数据目录")
+    parser.add_argument("--data-dir", help="隔离的便签数据目录")
     options = parser.parse_args()
     if options.data_dir:
         storage.DATA_DIR = str(Path(options.data_dir).resolve())
