@@ -5,7 +5,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QFocusEvent, QInputMethodEvent, QMouseEvent
@@ -330,6 +330,20 @@ class AppTests(AppCase):
         spin(.3)
         self.assertFalse(window.isVisible())
         self.assertFalse(instance.data["notes"][0]["visible"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows 托盘")
+    def test_tray_menu_reports_each_popup_and_dismissal_to_windows(self):
+        from znote.platform import windows
+
+        menu = self.start().tray.contextMenu()
+        with patch.object(windows._user32, "NotifyWinEvent") as notify:
+            for _ in range(2):
+                menu.popup(QPoint(300, 200))
+                hwnd = int(menu.winId())
+                QTest.keyClick(menu, Qt.Key.Key_Escape)
+                self.assertFalse(menu.isVisible())
+                self.assertEqual(notify.call_args_list, [call(6, hwnd, 0, 0), call(7, hwnd, 0, 0)])
+                notify.reset_mock()
 
     def test_tray_new_note_is_centered_while_the_hotkey_uses_the_cursor(self):
         instance = self.start(note([line("text", "a")]))

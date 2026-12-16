@@ -60,6 +60,10 @@ def handle_system_quit(quit):
     QCoreApplication.instance().installEventFilter(_QuitFilter(quit))
 
 
+def track_tray_menu(_menu):
+    """macOS 使用系统托盘菜单，开关通知由系统处理。"""
+
+
 def round_window(widget, small=False):
     window = _window(widget)
     window.setOpaque_(False)

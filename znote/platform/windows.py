@@ -56,6 +56,7 @@ for _name, _result, *_arguments in (
         ("GetClassNameW", ctypes.c_int, wintypes.HWND, wintypes.LPWSTR, ctypes.c_int),
         ("SetForegroundWindow", wintypes.BOOL, wintypes.HWND),
         ("GetForegroundWindow", wintypes.HWND),
+        ("NotifyWinEvent", None, wintypes.DWORD, wintypes.HWND, wintypes.LONG, wintypes.LONG),
         ("GetWindowThreadProcessId", wintypes.DWORD, wintypes.HWND, ctypes.POINTER(wintypes.DWORD)),
         ("SetWinEventHook", wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE, _WINEVENTPROC,
          wintypes.DWORD, wintypes.DWORD, wintypes.DWORD),
@@ -103,6 +104,13 @@ def claim_instance(name):
 
 def handle_system_quit(_quit):
     """Windows 没有统一的退出命令，只能从托盘退出。"""
+
+
+def track_tray_menu(menu):
+    """通知 Windows 自绘菜单的开关，让鼠标移出图标时托盘面板保持展开。"""
+    # EVENT_SYSTEM_MENUPOPUPSTART / EVENT_SYSTEM_MENUPOPUPEND，目标是菜单窗口本身。
+    menu.aboutToShow.connect(lambda: _user32.NotifyWinEvent(0x0006, int(menu.winId()), 0, 0))
+    menu.aboutToHide.connect(lambda: _user32.NotifyWinEvent(0x0007, int(menu.winId()), 0, 0))
 
 
 def round_window(widget, small=False):

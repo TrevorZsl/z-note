@@ -534,6 +534,7 @@ class App(QObject):
 
     def _start_tray(self):
         self._menu = TrayMenu()
+        platform.track_tray_menu(self._menu)
         self._hotkey_actions = {}
         for action, run in (("new", lambda: self.new_note(animate=True, centered=True)),
                             ("show", lambda: self.show_all(animate=True)), ("hide", self.hide_all)):
