@@ -42,7 +42,7 @@ class NoteMotion(QObject):
         transition.current = frame
 
     def change(self, note, visible, *, duration, offset=(0, 0), temporary_raise=False, first_show=False,
-               show_window=True):
+               show_window=True, activate=False):
         """show_window=False：窗口已经显示，只淡入透明度（启动时使用）。"""
         def apply_now():
             if visible:
@@ -50,6 +50,8 @@ class NoteMotion(QObject):
                     note.setWindowOpacity(note.note["opacity"])
                 if show_window:
                     note.reveal(temporary_raise=temporary_raise)
+                if activate:
+                    platform.activate(note)
             else:
                 note.conceal()
 
@@ -60,6 +62,8 @@ class NoteMotion(QObject):
         if not first_show and note.note.get("visible", True) == visible:
             if visible and previous is None:
                 apply_now()  # 已显示的便签仍然前移
+            elif visible and activate:
+                platform.activate(note)
             return None
         x, y = previous.origin if previous else (note.x(), note.y())
         away = x + offset[0], y + offset[1], 0
@@ -67,24 +71,32 @@ class NoteMotion(QObject):
         current = previous.current if previous else (x, y, 0 if visible else opacity)
         start = away if visible and previous is None else current
         transition = _Transition((x, y), visible, start, (x, y, opacity) if visible else away, current,
-                                 time.perf_counter(), duration)
+                                 0.0, duration)
         # 显示本身会结束旧动画，反向时先取出旧状态。
         self._active.pop(note, None)
         if visible:
             note.setWindowOpacity(start[2])
             if show_window:
                 note.reveal(temporary_raise=temporary_raise)
+            self._active[note] = transition
+            self._apply(note, transition, start)
+            if activate:
+                platform.activate(note)
             note.repaint()
         else:
             note.cancel_dock_reveal()
             note.note["visible"] = False
-        self._active[note] = transition
-        self._apply(note, transition, start)
+            self._active[note] = transition
+            self._apply(note, transition, start)
+        # 等显示、激活和首次绘制都完成后再开始计时，避免吃掉首帧动画时长。
+        transition.began = time.perf_counter()
         self._timer.start()
         return transition
 
-    def change_all(self, notes, visible, **options):
-        started = [self.change(note, visible, duration=motion.NOTE_LOCAL, **options) for note in notes]
+    def change_all(self, notes, visible, *, offset_for=None, **options):
+        started = [self.change(note, visible, duration=motion.NOTE_LOCAL,
+                               offset=offset_for(note) if offset_for else (0, 0), **options)
+                   for note in notes]
         # 等这一批窗口都准备好，再统一开始计时。
         began = time.perf_counter()
         for transition in filter(None, started):

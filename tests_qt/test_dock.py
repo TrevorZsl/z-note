@@ -307,6 +307,38 @@ class DockTests(AppCase):
         self.assertFalse(dock.hide_all_button.isVisible())
         self.assertEqual({key: mark.y_position for key, mark in dock.bookmarks.items()}, places)
 
+    def test_hide_all_slides_right_only_while_dock_is_expanded(self):
+        dock = self.open(*titled("一", "二", x=300, y=200))
+        windows = list(self.app.notes.values())
+        places = {window: window.pos() for window in windows}
+        self.expand()
+        self.click(dock.hide_all_button)
+        for window, place in places.items():
+            self.assertEqual(self.app.motion._active[window].target, (place.x() + 24, place.y(), 0))
+        spin(.3)
+        for window, place in places.items():
+            self.assertFalse(window.isVisible())
+            self.assertEqual(window.pos(), place)
+
+        self.app.show_all()
+        self.expand()   # 收起收纳栏
+        self.assertFalse(dock.expanded)
+        self.app.hide_all()
+        for window, place in places.items():
+            self.assertEqual(self.app.motion._active[window].target, (place.x(), place.y(), 0))
+        spin(.3)
+
+    def test_hide_all_offset_clamps_to_work_area(self):
+        dock = self.open(*titled("一", x=300, y=200))
+        self.expand()
+        work = dock.screen().availableGeometry()
+        near_edge = dock.app.notes["0"].geometry()
+        near_edge.moveRight(work.right() - 10)
+        self.assertEqual(dock.hide_all_offset(near_edge), (10, 0))
+        outside = dock.app.notes["0"].geometry()
+        outside.moveRight(work.right() + 5)
+        self.assertEqual(dock.hide_all_offset(outside), (0, 0))
+
     # ---- 开关收纳 ----
     def test_disabling_raises_notes_for_a_second_then_restores_layers(self):
         dock = self.open(*titled("普通", "置底"))

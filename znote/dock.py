@@ -794,6 +794,20 @@ class SideDock(EdgeWindow):
         return (min(work.right() - rect.right(), max(work.left() - rect.left(), int(dx * scale))),
                 min(work.bottom() - rect.bottom(), max(work.top() - rect.top(), int(dy * scale))))
 
+    def hide_all_offset(self, rect):
+        """收纳展开时隐藏全部便签统一向右轻滑至多 24px；收起、跨屏或靠边越界时原地淡出。"""
+        if not self.expanded or not self.isVisible():
+            return 0, 0
+        x, y = rect.x() + rect.width() // 2, rect.y() + rect.height() // 2
+        bar_x, bar_y = self.x() + self.visible_width // 2, self.y() + self.height() // 2
+        screen = QGuiApplication.screenAt(QPoint(x, y))
+        if screen is None or screen != QGuiApplication.screenAt(QPoint(bar_x, bar_y)):
+            return 0, 0
+        work = screen.availableGeometry()
+        if not work.contains(rect):
+            return 0, 0
+        return min(work.right() - rect.right(), 24), 0
+
     def stop(self):
         self._stop_hover()
         self._hide_empty_tip()

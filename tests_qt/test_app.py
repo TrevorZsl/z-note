@@ -389,6 +389,70 @@ class AppTests(AppCase):
         spin(.3)
         self.assertFalse(instance.notes["test"].isVisible())
 
+    def test_hidden_notes_are_laid_out_at_startup_without_showing(self):
+        instance = self.start(
+            note([line("todo", "单栏内容")], id="single", visible=False),
+            note([line("todo", "左栏")], id="double", visible=False, twoColumn=True, w=560,
+                 lines2=[line("text", "右栏")]),
+            settings={"showOnStartup": False},
+        )
+        for identity in ("single", "double"):
+            window = instance.notes[identity]
+            self.assertFalse(window.isVisible())
+            self.assertFalse(window.note["visible"])
+            for editor in window.editors:
+                self.assertEqual(len(editor._rows), len(editor.lines))
+                self.assertEqual(editor._width, editor.width())
+        single = instance.notes["single"]
+        with patch.object(single.editors[0], "_relayout") as relayout:
+            instance.toggle_docked_note("single")
+            spin(.25)
+        self.assertEqual(relayout.call_count, 0)
+        self.assertTrue(single.isVisible())
+
+    def test_single_note_show_starts_animation_clock_after_reveal_and_activate(self):
+        instance = self.start(note([line("text", "a")], visible=False), settings={"showOnStartup": False})
+        window = instance.notes["test"]
+        place = window.pos()
+        order = []
+        now = 100.0
+        real_reveal = window.reveal
+        real_repaint = window.repaint
+
+        def slow_reveal(*args, **kwargs):
+            nonlocal now
+            order.append("reveal")
+            now += .05
+            return real_reveal(*args, **kwargs)
+
+        def slow_activate(target):
+            nonlocal now
+            order.append("activate")
+            self.assertIs(target, window)
+            now += .20
+
+        def slow_repaint():
+            nonlocal now
+            order.append("repaint")
+            now += .03
+            return real_repaint()
+
+        with patch.object(visibility, "time", SimpleNamespace(perf_counter=lambda: now)), \
+                patch.object(window, "reveal", side_effect=slow_reveal), \
+                patch.object(window, "repaint", side_effect=slow_repaint), \
+                patch.object(visibility.platform, "activate", side_effect=slow_activate):
+            transition = instance.motion.change(window, True, duration=.16, offset=(24, 0), activate=True)
+            self.assertIsNotNone(transition)
+            self.assertEqual(order, ["reveal", "activate", "repaint"])
+            self.assertAlmostEqual(transition.began, 100.28, delta=1e-6)
+            now += .08
+            instance.motion._tick()
+            self.assertAlmostEqual(window.windowOpacity(), .5, delta=.01)
+            self.assertEqual(window.x(), place.x() + 12)
+            now += .1
+            instance.motion._tick()
+        self.assertEqual((window.pos(), window.windowOpacity(), window.isVisible()), (place, 1, True))
+
     def test_startup_show_setting_raises_bottom_notes_without_changing_layers(self):
         for show in (True, False):
             notes = [note([line("text", "a")], id=f"{z}-{visible}", z=z, visible=visible)

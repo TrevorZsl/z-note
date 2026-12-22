@@ -482,6 +482,15 @@ class NoteWindow(QWidget):
         platform.apply_z(self)
 
     # ---- 布局 ----
+    def warm_layout(self):
+        """隐藏状态下提前完成布局与正文排版，避免首次显示时同步卡顿。"""
+        if self.isVisible():
+            return
+        self._layout()
+        for editor in self.editors:
+            if not editor._rows:
+                editor._relayout()
+
     def resizeEvent(self, event):
         self._layout()
 

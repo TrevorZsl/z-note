@@ -225,6 +225,10 @@ class App(QObject):
         for window in windows:
             if window not in shown:
                 window.setWindowOpacity(window.note["opacity"])
+                window.warm_layout()
+        if not windows:
+            # 没有任何便签时也提前触发一次粗体字体解析，避免首次新建便签卡顿。
+            QFontMetrics(ui_font(10, True)).height()
 
     def _open(self, note, *, transparent=False):
         window = self.notes[note["id"]] = NoteWindow(self, note, self.style, transparent=transparent)
@@ -256,8 +260,7 @@ class App(QObject):
         self.data["notes"].append(note)
         window = self._open(note, transparent=animate)
         if animate:
-            self.motion.change(window, True, duration=motion.NOTE_LOCAL, first_show=True)
-            platform.activate(window)
+            self.motion.change(window, True, duration=motion.NOTE_LOCAL, first_show=True, activate=True)
         else:
             window.reveal()
         window.editors[0].setFocus()
@@ -266,9 +269,8 @@ class App(QObject):
 
     def animate_note(self, window, visible):
         self.motion.change(window, visible, duration=motion.NOTE_SINGLE, temporary_raise=visible,
-                           offset=self.dock.motion_offset(window.note["id"], self.motion.rect(window)))
-        if visible:
-            platform.activate(window)
+                           offset=self.dock.motion_offset(window.note["id"], self.motion.rect(window)),
+                           activate=visible)
         self.schedule_save()
         self.request_dock_refresh()
 
@@ -283,7 +285,10 @@ class App(QObject):
         self.schedule_save()
 
     def hide_all(self):
-        self.motion.change_all(self.notes.values(), False)
+        self.motion.change_all(
+            self.notes.values(), False,
+            offset_for=lambda window: self.dock.hide_all_offset(self.motion.rect(window)),
+        )
         self.schedule_save()
         self.request_dock_refresh()
 
