@@ -144,7 +144,7 @@ class Bookmark(EdgeWindow):
     def draw(self, painter):
         painter.fillRect(0, 0, self.width(), self.bar_height, NOTE_BG if self.note_visible else QColor("#F0F3F7"))
         painter.setFont(self.dock.font())
-        painter.setPen(QColor("#475569"))
+        painter.setPen(QColor("#1F2328"))
         painter.drawText(QRect(self.TITLE_X, 0, self.width(), self.bar_height),
                          Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._text)
         if self.note_visible:
