@@ -28,7 +28,7 @@ from .panel import pointer_work_area
 from .popups import MessageBox, set_ui_font, ui_font
 from .settings import SettingsWindow
 from .visibility import NoteMotion
-from .widgets import ICON_DIR
+from .widgets import load_icon
 
 
 def _now(timespec="microseconds"):
@@ -42,7 +42,7 @@ def _line(kind, text=""):
 class TrayMenu(QMenu):
     """与便签右键菜单同色，间距随系统缩放；macOS 的托盘菜单由系统绘制，不受影响。
 
-    action.data() 是右侧的快捷键：小一号、灰色。Qt 的菜单样式不能单独设置它，所以自己画。
+    文字统一靠左；右侧放快捷键（action.data()，小一号灰色）或勾选图标，全部自己画。
     """
 
     def refit(self):
@@ -54,29 +54,37 @@ class TrayMenu(QMenu):
         self.setFont(ui_font(10))
         metrics, small = QFontMetrics(self.font()), QFontMetrics(ui_font(9))
         pad = max(0, round(28 * scale) - metrics.height()) // 2     # 行高与设置窗口一致
-        self._right = round(18 * scale)
+        side, gap, check = round(15 * scale), round(32 * scale), round(16 * scale)
+        self._right, self._check = side, load_icon("check", size=check, state="active")
         self.setStyleSheet(f"""
             QMenu {{ background: #FFFFFF; color: #2B2F36; padding: {px(6)} {px(5)}; }}
-            QMenu::item {{ padding: {pad}px {self._right}px {pad}px {px(12)}; border-radius: {px(7)}; }}
+            QMenu::item {{ padding: {pad}px {side}px {pad}px {side}px; border-radius: {px(7)}; }}
             QMenu::item:selected {{ background: #F2F3F5; }}
             QMenu::separator {{ height: 1px; margin: {px(5)} {px(9)}; background: #E2E4E8; }}
-            QMenu::indicator {{ width: {px(16)}; height: {px(16)}; left: {px(10)}; }}
-            QMenu::indicator:checked {{ image: url("{(ICON_DIR / "check-active.png").as_posix()}"); }}
+            QMenu::indicator {{ width: 0px; height: 0px; }}
         """)
-        # 左右留白（含勾选列）加名称与快捷键的间隔。不能用 sizeHint 推算：它会缓存旧的列宽。
-        self.setMinimumWidth(round((5 + 12 + 16 + 24 + 18 + 5) * scale) + max(
-            metrics.horizontalAdvance(action.text()) + small.horizontalAdvance(action.data())
-            for action in self.actions() if action.data()))
+        # 左右留白加名称与右侧内容（快捷键或勾选图标）的间隔。不能用 sizeHint 推算：它会缓存旧的列宽。
+        self.setMinimumWidth(round(10 * scale) + 2 * side + max(
+            metrics.horizontalAdvance(action.text()) + (
+                gap + small.horizontalAdvance(action.data()) if action.data()
+                else gap + check if action.isCheckable() else 0)
+            for action in self.actions() if not action.isSeparator()))
 
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setFont(ui_font(9))
         painter.setPen(QColor("#6B7280"))
+        check_size = round(self._check.deviceIndependentSize().width())
         for action in self.actions():
+            rect = self.actionGeometry(action)
             if action.data():
-                painter.drawText(self.actionGeometry(action).adjusted(0, 0, -self._right, 0),
+                painter.drawText(rect.adjusted(0, 0, -self._right, 0),
                                  Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, action.data())
+            elif action.isChecked():
+                x = rect.right() + 1 - self._right - check_size + check_size // 8   # 抵消图标内置留白，与快捷键右缘对齐
+                y = rect.top() + (rect.height() - check_size) // 2
+                painter.drawPixmap(x, y, self._check)
 
 
 def app_icon():

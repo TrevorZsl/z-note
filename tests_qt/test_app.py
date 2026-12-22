@@ -345,6 +345,28 @@ class AppTests(AppCase):
                 self.assertEqual(notify.call_args_list, [call(6, hwnd, 0, 0), call(7, hwnd, 0, 0)])
                 notify.reset_mock()
 
+    @unittest.skipIf(hotkeys.MAC, "macOS 使用系统原生托盘菜单")
+    def test_tray_menu_aligns_labels_left_and_draws_checkmarks_on_the_right(self):
+        instance = self.start(note([line("text", "a")]),
+                              settings={"sideDock": True, "sideDockHoverExpand": False})
+        menu = instance._menu
+        menu.adjustSize()
+
+        def ink_xs(action):
+            image, rect = menu.grab().toImage(), menu.actionGeometry(action)
+            return [x for x in range(rect.left(), rect.right() + 1)
+                    if any(image.pixelColor(x, y).red() < 200 for y in range(rect.top(), rect.bottom() + 1))]
+
+        dock, hover = instance._dock_action, instance._dock_hover_action
+        dock_rect = menu.actionGeometry(dock)
+        check_left = dock_rect.right() - menu._right - round(menu._check.deviceIndependentSize().width())
+        self.assertLessEqual(min(ink_xs(dock)), dock_rect.left() + menu._right + 6)
+        self.assertLessEqual(min(ink_xs(hover)), dock_rect.left() + menu._right + 6)
+        self.assertGreater(max(ink_xs(dock)), check_left)
+        self.assertLess(max(ink_xs(hover)), check_left)
+        instance.toggle_side_dock_hover()
+        self.assertGreater(max(ink_xs(hover)), check_left)
+
     def test_tray_new_note_is_centered_while_the_hotkey_uses_the_cursor(self):
         instance = self.start(note([line("text", "a")]))
         area = pointer_work_area()
