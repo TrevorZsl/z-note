@@ -6,7 +6,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtTest import QTest
 
@@ -85,6 +85,28 @@ class SettingsTests(SettingsCase):
         self.assertIs(editor.style_, instance.style)
         self.assertIsNot(instance.style, before)
         self.assertEqual(editor.lines, [line("text", "a")])
+
+    def test_font_menu_tracks_state_and_closes_on_deactivation_or_hide(self):
+        window = self.open_settings()
+        selector = window.font_selector
+        selector._open_menu()
+        menu = selector._menu
+        self.assertIsInstance(menu, _FontMenu)
+        self.assertTrue(menu.isVisible())
+        # 再次调用 _open_menu 收起而不是重复弹出。
+        selector._open_menu()
+        self.assertIsNone(selector._menu)
+        # 失活时自动收起并清理引用。
+        selector._open_menu()
+        menu = selector._menu
+        with patch.object(menu, "isActiveWindow", return_value=False):
+            menu.changeEvent(QEvent(QEvent.Type.ActivationChange))
+        self.assertIsNone(selector._menu)
+        # 设置窗口隐藏时同步关闭下拉菜单。
+        selector._open_menu()
+        self.assertIsNotNone(selector._menu)
+        window.hide()
+        self.assertIsNone(selector._menu)
 
     def test_window_height_follows_the_font(self):
         window = self.open_settings(settings={"fontFamily": "yahei"})

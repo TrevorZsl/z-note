@@ -120,7 +120,17 @@ class _FontMenu(Control):
             y = max(area.top(), origin.y() - height - 4)
         self.setGeometry(max(area.left(), min(origin.x(), area.right() + 1 - width)), y, width, height)
         platform.round_window(self)
+        selector._attach_menu(self)
         self.show()
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
+            self.close()
+        super().changeEvent(event)
+
+    def closeEvent(self, event):
+        self._selector._detach_menu(self)
+        super().closeEvent(event)
 
     def _at(self, point):
         index = int((point.y() - 6) // self._row)
@@ -177,9 +187,27 @@ class _FontMenu(Control):
 class FontSelector(Control):
     def __init__(self, parent, key, changed):
         self.key, self._changed = key, changed
+        self._menu = None
         super().__init__(parent, 10)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def _attach_menu(self, menu):
+        if self._menu is not None and self._menu is not menu:
+            self._menu.close()
+        self._menu = menu
+        self.update()
+
+    def _detach_menu(self, menu):
+        if self._menu is menu:
+            self._menu = None
+            self.update()
+
+    def _open_menu(self):
+        if self._menu is not None and self._menu.isVisible():
+            self._menu.close()
+            return
+        _FontMenu(self)
 
     def refont(self):
         super().refont()
@@ -196,14 +224,19 @@ class FontSelector(Control):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            _FontMenu(self)
+            self._open_menu()
 
     def keyPressEvent(self, event):
         Key = Qt.Key
         if event.key() in (Key.Key_Return, Key.Key_Enter, Key.Key_Space, Key.Key_Down, Key.Key_Up):
-            _FontMenu(self)
+            self._open_menu()
         else:
             super().keyPressEvent(event)
+
+    def hideEvent(self, event):
+        if self._menu is not None:
+            self._menu.close()
+        super().hideEvent(event)
 
     def focusInEvent(self, event):
         self.update()
@@ -212,7 +245,7 @@ class FontSelector(Control):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        rounded_box(painter, self, 9, FOCUSED if self.hasFocus() else NOTE_BORDER)
+        rounded_box(painter, self, 9, FOCUSED if (self.hasFocus() or self._menu is not None) else NOTE_BORDER)
         painter.setPen(QColor(TEXT))
         painter.drawText(self.rect().adjusted(12, 0, 0, 0), LEFT_MIDDLE, FONT_CHOICES[self.key])
         right, middle = self.width(), self.height() / 2
