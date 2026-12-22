@@ -366,6 +366,14 @@ class AppTests(AppCase):
         self.assertLess(max(ink_xs(hover)), check_left)
         instance.toggle_side_dock_hover()
         self.assertGreater(max(ink_xs(hover)), check_left)
+        # 快捷键整列左对齐，前缀左边缘一致。
+        shortcut_starts = []
+        for key in ("new", "show", "hide"):
+            action = instance._hotkey_actions[key]
+            rect = menu.actionGeometry(action)
+            cutoff = rect.right() - menu._right - menu._shortcut_width - 4
+            shortcut_starts.append(min(x for x in ink_xs(action) if x >= cutoff))
+        self.assertEqual(len(set(shortcut_starts)), 1)
 
     def test_tray_new_note_is_centered_while_the_hotkey_uses_the_cursor(self):
         instance = self.start(note([line("text", "a")]))

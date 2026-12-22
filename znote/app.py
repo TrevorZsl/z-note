@@ -56,6 +56,8 @@ class TrayMenu(QMenu):
         pad = max(0, round(28 * scale) - metrics.height()) // 2     # 行高与设置窗口一致
         side, gap, check = round(15 * scale), round(32 * scale), round(16 * scale)
         self._right, self._check = side, load_icon("check", size=check, state="active")
+        self._shortcut_width = max((small.horizontalAdvance(action.data())
+                                    for action in self.actions() if action.data()), default=0)
         self.setStyleSheet(f"""
             QMenu {{ background: #FFFFFF; color: #2B2F36; padding: {px(6)} {px(5)}; }}
             QMenu::item {{ padding: {pad}px {side}px {pad}px {side}px; border-radius: {px(7)}; }}
@@ -63,10 +65,10 @@ class TrayMenu(QMenu):
             QMenu::separator {{ height: 1px; margin: {px(5)} {px(9)}; background: #E2E4E8; }}
             QMenu::indicator {{ width: 0px; height: 0px; }}
         """)
-        # 左右留白加名称与右侧内容（快捷键或勾选图标）的间隔。不能用 sizeHint 推算：它会缓存旧的列宽。
+        # 左右留白加名称与右侧内容（快捷键列或勾选图标）的间隔。不能用 sizeHint 推算：它会缓存旧的列宽。
         self.setMinimumWidth(round(10 * scale) + 2 * side + max(
             metrics.horizontalAdvance(action.text()) + (
-                gap + small.horizontalAdvance(action.data()) if action.data()
+                gap + self._shortcut_width if action.data()
                 else gap + check if action.isCheckable() else 0)
             for action in self.actions() if not action.isSeparator()))
 
@@ -79,8 +81,10 @@ class TrayMenu(QMenu):
         for action in self.actions():
             rect = self.actionGeometry(action)
             if action.data():
-                painter.drawText(rect.adjusted(0, 0, -self._right, 0),
-                                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, action.data())
+                # 快捷键按最宽项统一左起点，避免末位字母宽窄不一导致前缀参差。
+                left = rect.right() + 1 - self._right - self._shortcut_width
+                painter.drawText(QRect(left, rect.top(), rect.right() + 1 - left, rect.height()),
+                                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, action.data())
             elif action.isChecked():
                 x = rect.right() + 1 - self._right - check_size + check_size // 8   # 抵消图标内置留白，与快捷键右缘对齐
                 y = rect.top() + (rect.height() - check_size) // 2
