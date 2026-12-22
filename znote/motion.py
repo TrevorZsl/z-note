@@ -10,6 +10,7 @@ ROW_REMOVAL = 0.15        # 删除整行收起
 DOCK_HOVER = 0.10         # 书签悬停伸出
 DOCK_HOVER_OPEN = 0.08    # 悬停主入口展开防抖
 DOCK_HOVER_LEAVE = 0.22   # 离开保持区后自动收起延迟
+DOCK_HOVER_CLICK_GUARD = 0.40  # 悬停展开后的点击保护窗口，防止顺手点击反手收起
 DOCK_OPEN, DOCK_CLOSE = 0.21, 0.16
 DOCK_SCROLL = 0.12
 WHEEL_TIME_CONSTANT = .04

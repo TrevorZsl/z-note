@@ -311,6 +311,8 @@ class SideDock(EdgeWindow):
                                   timeout=self._open_on_hover)
         self._hover_watch = QTimer(self, interval=50, timeout=self._check_hover_leave)
         self._outside_since = None
+        self._hover_opened_at = None
+        self._hover_suppressed = False
         self.hide_all_button = HideAllButton(self)
 
     def refont(self):
@@ -385,6 +387,7 @@ class SideDock(EdgeWindow):
         self._sync_blank_numbers()
         if not settings.get("sideDock", True):
             self._stop_hover()
+            self._hover_suppressed = False
             self._hide_empty_tip()
             self._transition.stop()
             self.expanded, self._offset = False, 0
@@ -395,6 +398,7 @@ class SideDock(EdgeWindow):
             self._hide_empty_tip()
         else:
             self._stop_hover()
+            self._hover_suppressed = False
             self.expanded = False
             self._transition.stop()
         self.update()
@@ -630,12 +634,14 @@ class SideDock(EdgeWindow):
         self._hover_open.stop()
         self._hover_watch.stop()
         self._outside_since = None
+        self._hover_opened_at = None
 
     def sync_hover_mode(self):
         """切换「悬停展开收纳」开关后同步定时器。"""
         self.update()
         if not self.hover_expand_enabled or not self.app.data["settings"].get("sideDock", True) or not self._rows:
             self._stop_hover()
+            self._hover_suppressed = False
             return
         if self.expanded:
             self._outside_since = None
@@ -670,20 +676,23 @@ class SideDock(EdgeWindow):
         under = QApplication.widgetAt(pos)
         return under is self or under is self.hide_all_button or under in self.bookmarks.values()
 
-    def _expand_from_hover(self):
+    def _expand_from_hover(self, *, by_hover=True):
         self._hover_open.stop()
         self._outside_since = None
+        self._hover_suppressed = False
         if not self.expanded:
             self.expanded = True
+            self._hover_opened_at = time.perf_counter() if by_hover else None
             self._layout(animate=True)
         if not self._hover_watch.isActive():
             self._hover_watch.start()
 
     def _open_on_hover(self):
-        if not self.hover_expand_enabled or self.expanded or not self._rows or self._press is not None:
+        if (not self.hover_expand_enabled or self.expanded or not self._rows
+                or self._press is not None or self._hover_suppressed):
             return
         if self.geometry().contains(QCursor.pos()):
-            self._expand_from_hover()
+            self._expand_from_hover(by_hover=True)
 
     def pointer_entered_item(self):
         if not self.hover_expand_enabled:
@@ -692,8 +701,8 @@ class SideDock(EdgeWindow):
             self._outside_since = None
             if not self._hover_watch.isActive():
                 self._hover_watch.start()
-        elif self.animating and self._rows:
-            self._expand_from_hover()
+        elif self.animating and self._rows and not self._hover_suppressed:
+            self._expand_from_hover(by_hover=True)
 
     def _check_hover_leave(self):
         if not self.hover_expand_enabled or not self.expanded:
@@ -713,19 +722,20 @@ class SideDock(EdgeWindow):
     # ---- 主入口 ----
     def enterEvent(self, event):
         self.update()
-        if not self.hover_expand_enabled or not self._rows or self._press is not None:
+        if not self.hover_expand_enabled or not self._rows or self._press is not None or self._hover_suppressed:
             return
         if self.expanded:
             self._outside_since = None
             if not self._hover_watch.isActive():
                 self._hover_watch.start()
         elif self.animating:
-            self._expand_from_hover()
+            self._expand_from_hover(by_hover=True)
         else:
             self._hover_open.start()
 
     def leaveEvent(self, event):
         self._hover_open.stop()
+        self._hover_suppressed = False
         self._hide_empty_tip()
         self.update()
 
@@ -769,7 +779,13 @@ class SideDock(EdgeWindow):
             self._empty.start()
         elif self.hover_expand_enabled:
             if not self.expanded:
-                self._expand_from_hover()
+                self._expand_from_hover(by_hover=False)
+            elif (self._hover_opened_at is None
+                  or time.perf_counter() - self._hover_opened_at >= motion.DOCK_HOVER_CLICK_GUARD):
+                self._stop_hover()
+                self._hover_suppressed = True
+                self.expanded = False
+                self._layout(animate=True)
         else:
             self.expanded = not self.expanded
             self._layout(animate=True)

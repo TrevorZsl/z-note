@@ -587,24 +587,51 @@ class DockTests(AppCase):
                 dock._check_hover_leave()
                 self.assertFalse(dock.expanded)
 
-    def test_clicking_entry_in_hover_mode_expands_and_never_collapses(self):
+    def test_clicking_entry_in_hover_mode_toggles_with_guard_and_suppress(self):
         dock = self.open(sideDockHoverExpand=True)
         entry_point = dock.mapToGlobal(QPoint(30, 15))
         with patch.object(dock_module.QCursor, "pos", return_value=entry_point):
-            # 悬停防抖尚未触发前顺手点击：直接展开，且再点也不会误关。
+            # 悬停防抖尚未触发前点击：直接展开，且再点可手动收起。
             self.enter(dock, entry_point)
             self.click(dock)
             self.assertTrue(dock.expanded)
             self.assertTrue(dock._hover_watch.isActive())
             self.advance(.3)
             self.click(dock)
+            self.assertFalse(dock.expanded)
+            self.assertFalse(dock._hover_watch.isActive())
+            # 手动收起动画期间，鼠标划过书签或留在主入口上也不会被打断重新展开。
+            mark = dock.bookmarks["0"]
+            self.enter(mark, mark.mapToGlobal(QPoint(30, 15)))
+            self.assertFalse(dock.expanded)
+            self.advance(.3)
+            self.enter(dock, entry_point)
+            self.assertFalse(dock._hover_open.isActive())
+            dock._open_on_hover()
+            self.assertFalse(dock.expanded)
+            # 抑制期间再次手动点击仍可立即展开。
+            self.click(dock)
             self.assertTrue(dock.expanded)
-            self.assertFalse(dock.animating)
-            # 移出保持区后仍正常自动回收。
+            self.advance(.3)
+        # 手动点击展开后，移出保持区仍自动回收。
         with patch.object(dock_module.QCursor, "pos", return_value=QPoint(10, 10)):
             dock._check_hover_leave()
             self.advance(.25)
             dock._check_hover_leave()
+            self.assertFalse(dock.expanded)
+            self.advance(.3)
+        # 离开主入口后解除抑制，重新移入恢复悬停展开；保护窗口内顺手点击不误关，过期后可点关。
+        with patch.object(dock_module.QCursor, "pos", return_value=entry_point):
+            self.leave(dock)
+            self.enter(dock, entry_point)
+            self.assertTrue(dock._hover_open.isActive())
+            dock._open_on_hover()
+            self.assertTrue(dock.expanded)
+            self.advance(.1)
+            self.click(dock)
+            self.assertTrue(dock.expanded)
+            self.advance(.35)
+            self.click(dock)
             self.assertFalse(dock.expanded)
             self.advance(.3)
         # 悬停模式下拖动主入口仍只调整位置，不触发误展开。
