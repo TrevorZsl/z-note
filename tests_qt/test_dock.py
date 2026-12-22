@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QGuiApplication, QMouseEvent
+from PySide6.QtGui import QEnterEvent, QGuiApplication, QMouseEvent
 
 from test_app import AppCase, spin
 from test_editor import app, line, note
@@ -50,6 +50,14 @@ class DockTests(AppCase):
         app.sendEvent(window, QMouseEvent(kind, window.mapFromGlobal(point), point, button,
                                           NoButton if kind == Type.MouseButtonRelease else button,
                                           Qt.KeyboardModifier.NoModifier))
+
+    def enter(self, window, point=None):
+        point = QPointF(window.mapToGlobal(QPoint(30, 15)) if point is None else point)
+        local = window.mapFromGlobal(point)
+        app.sendEvent(window, QEnterEvent(local, local, point))
+
+    def leave(self, window):
+        app.sendEvent(window, QEvent(Type.Leave))
 
     def click(self, window):
         point = window.mapToGlobal(QPoint(30, 15))
@@ -364,6 +372,252 @@ class DockTests(AppCase):
                 style = ctypes.windll.user32.GetWindowLongW(int(window.winId()), -20)
                 self.assertTrue(style & 0x80 and not style & 0x40000)
             self.assertEqual(window.x() + window.visible_width, edge)
+
+    # ---- 悬停展开与自动回收 ----
+    def test_tray_menu_places_hover_expand_under_side_dock_and_saves(self):
+        self.open()
+        texts = [action.text() for action in self.app._menu.actions() if not action.isSeparator()]
+        self.assertEqual(texts[texts.index("收纳模式") + 1], "悬停展开收纳")
+        self.assertFalse(self.app._dock_hover_action.isChecked())
+        self.assertFalse(self.app.data["settings"]["sideDockHoverExpand"])
+        self.app._dock_hover_action.trigger()
+        self.assertTrue(self.app._dock_hover_action.isChecked())
+        self.assertTrue(self.app.data["settings"]["sideDockHoverExpand"])
+        self.app.save_now()
+        self.assertTrue(self.saved()["settings"]["sideDockHoverExpand"])
+
+    def test_hover_expand_stays_inactive_when_disabled(self):
+        dock = self.open()
+        point = dock.mapToGlobal(QPoint(30, 15))
+        with patch.object(dock_module.QCursor, "pos", return_value=point):
+            self.enter(dock, point)
+            self.assertFalse(dock._hover_open.isActive())
+            dock._open_on_hover()
+            self.assertFalse(dock.expanded)
+        self.expand()
+        with patch.object(dock_module.QCursor, "pos", return_value=QPoint(10, 10)):
+            self.assertFalse(dock._hover_watch.isActive())
+            dock._check_hover_leave()
+            self.advance(.5)
+            dock._check_hover_leave()
+            self.assertTrue(dock.expanded)
+
+    def test_hover_entry_debounces_then_expands_and_collapses_after_leaving(self):
+        dock = self.open(sideDockHoverExpand=True)
+        inside = dock.mapToGlobal(QPoint(30, 15))
+        outside = QPoint(10, 10)
+        with patch.object(dock_module.QCursor, "pos", return_value=inside):
+            self.enter(dock, inside)
+            self.assertTrue(dock._hover_open.isActive())
+            self.assertFalse(dock.expanded)
+            self.leave(dock)
+            self.assertFalse(dock._hover_open.isActive())
+            self.enter(dock, inside)
+            dock._open_on_hover()
+            self.assertTrue(dock.expanded)
+            self.assertTrue(dock._hover_watch.isActive())
+            self.advance(.3)
+        with patch.object(dock_module.QCursor, "pos", return_value=outside):
+            dock._check_hover_leave()
+            self.advance(.15)
+            dock._check_hover_leave()
+            self.assertTrue(dock.expanded)
+        with patch.object(dock_module.QCursor, "pos", return_value=inside):
+            dock._check_hover_leave()
+            self.assertIsNone(dock._outside_since)
+        with patch.object(dock_module.QCursor, "pos", return_value=outside):
+            dock._check_hover_leave()
+            self.advance(.25)
+            dock._check_hover_leave()
+            self.assertFalse(dock.expanded)
+            self.assertFalse(dock._hover_watch.isActive())
+            self.advance(.3)
+            self.assertFalse(dock.bookmarks)
+
+    def test_keep_open_zone_bridges_gaps_margins_and_bottom_shift(self):
+        dock = self.open(sideDockHoverExpand=True, sideDockY=1.0)
+        collapsed_point = dock.mapToGlobal(QPoint(30, 15))
+        with patch.object(dock_module.QCursor, "pos", return_value=collapsed_point):
+            self.enter(dock, collapsed_point)
+            dock._open_on_hover()
+            self.assertTrue(dock.expanded)
+            # 底部展开时主入口会上移，原光标位置仍在保持区内，不会误收起。
+            self.assertTrue(dock._keep_open_rect().contains(collapsed_point))
+            self.advance(.1)
+            dock._check_hover_leave()
+            self.assertIsNone(dock._outside_since)
+            self.advance(.3)
+        rect = dock._keep_open_rect()
+        edge = QGuiApplication.primaryScreen().geometry().width()
+        mark0, mark1 = dock.bookmarks["0"], dock.bookmarks["1"]
+        button = dock.hide_all_button
+        # 入口与书签空隙、书签间空隙、书签左缘缓冲带、窄隐藏按钮左侧空白区均在保持区内。
+        for point in (
+            QPoint(edge - 20, dock._bar_y + dock.bar_height + dock.ENTRY_GAP // 2),
+            QPoint(edge - 20, mark0.y_position + mark0.bar_height + dock.ROW_GAP // 2),
+            QPoint(edge - dock.bookmark_width - mark0.HOVER_EXTENSION - 8, mark1.y_position + 10),
+            QPoint(edge - dock.bookmark_width + 4, button.y_position + button.bar_height // 2),
+            QPoint(edge - 1, mark0.y_position + 10),
+        ):
+            self.assertTrue(rect.contains(point), point)
+        for point in (
+            QPoint(rect.left() - 1, mark0.y_position + 10),
+            QPoint(edge - 20, rect.top() - 1),
+            QPoint(edge - 20, rect.bottom() + 1),
+            QPoint(edge, mark0.y_position + 10),
+        ):
+            self.assertFalse(rect.contains(point), point)
+
+    def test_bookmark_click_keeps_open_until_pointer_leaves(self):
+        dock = self.open(*titled("一", "二", x=300, y=200), sideDockHoverExpand=True)
+        entry_point = dock.mapToGlobal(QPoint(30, 15))
+        with patch.object(dock_module.QCursor, "pos", return_value=entry_point):
+            self.enter(dock, entry_point)
+            dock._open_on_hover()
+            self.advance(.3)
+        mark = dock.bookmarks["0"]
+        mark_point = mark.mapToGlobal(QPoint(30, 15))
+        with patch.object(dock_module.QCursor, "pos", return_value=mark_point):
+            self.click(mark)
+            self.assertFalse(self.app.notes["0"].note["visible"])
+            dock._check_hover_leave()
+            self.advance(.3)
+            dock._check_hover_leave()
+            self.assertTrue(dock.expanded)
+        with patch.object(dock_module.QCursor, "pos", return_value=QPoint(350, 250)):
+            dock._check_hover_leave()
+            self.advance(.25)
+            dock._check_hover_leave()
+            self.assertFalse(dock.expanded)
+
+    def test_reentering_during_close_animation_reverses_open(self):
+        dock = self.open(sideDockHoverExpand=True)
+        entry_point = dock.mapToGlobal(QPoint(30, 15))
+        with patch.object(dock_module.QCursor, "pos", return_value=entry_point):
+            self.enter(dock, entry_point)
+            dock._open_on_hover()
+            self.advance(.3)
+        with patch.object(dock_module.QCursor, "pos", return_value=QPoint(10, 10)):
+            dock._check_hover_leave()
+            self.advance(.25)
+            dock._check_hover_leave()
+            self.assertFalse(dock.expanded)
+            self.assertTrue(dock.animating)
+            self.advance(.08)
+        mark = dock.bookmarks["0"]
+        mark_point = mark.mapToGlobal(QPoint(30, 15))
+        with patch.object(dock_module.QCursor, "pos", return_value=mark_point):
+            self.enter(mark, mark_point)
+            self.assertTrue(dock.expanded)
+            self.assertTrue(dock._hover_watch.isActive())
+
+    def test_hover_collapse_waits_for_menu_sorting_and_scrolling(self):
+        dock = self.open(*titled(*"abcdefghijklmnopqrst"), sideDockHoverExpand=True)
+        area = dock_module.work_area()
+        with patch.object(dock_module, "work_area", lambda: (*area[:3], area[1] + 500)):
+            entry_point = dock.mapToGlobal(QPoint(30, 15))
+            with patch.object(dock_module.QCursor, "pos", return_value=entry_point):
+                self.enter(dock, entry_point)
+                dock._open_on_hover()
+                self.advance(.3)
+            outside = QPoint(10, 10)
+            # 右键菜单打开期间不自动收起。
+            mark = dock.bookmarks["1"]
+            self.mouse(mark, Type.MouseButtonPress, mark.mapToGlobal(QPoint(30, 15)), Qt.MouseButton.RightButton)
+            menu = app.activePopupWidget()
+            self.assertIsInstance(menu, ContextMenu)
+            with patch.object(dock_module.QCursor, "pos", return_value=outside):
+                dock._check_hover_leave()
+                self.advance(.4)
+                dock._check_hover_leave()
+                self.assertTrue(dock.expanded)
+            menu.close()
+            # 拖动排序期间不自动收起。
+            end = self.drag_mark(dock.bookmarks["0"], 2, x=-400)
+            with patch.object(dock_module.QCursor, "pos", return_value=outside):
+                dock._check_hover_leave()
+                self.advance(.4)
+                dock._check_hover_leave()
+                self.assertTrue(dock.expanded)
+            self.mouse(dock.bookmarks["0"], Type.MouseButtonRelease, end)
+            # 滚轮滚动期间不自动收起。
+            dock.wheel(-120)
+            with patch.object(dock_module.QCursor, "pos", return_value=outside):
+                dock._check_hover_leave()
+                self.advance(.4)
+                dock._check_hover_leave()
+                self.assertTrue(dock.expanded)
+            self.advance(.2)
+            # 全部子交互结束后，鼠标在外部才自动收起。
+            with patch.object(dock_module.QCursor, "pos", return_value=outside):
+                dock._check_hover_leave()
+                self.advance(.25)
+                dock._check_hover_leave()
+                self.assertFalse(dock.expanded)
+
+    def test_clicking_entry_in_hover_mode_expands_and_never_collapses(self):
+        dock = self.open(sideDockHoverExpand=True)
+        entry_point = dock.mapToGlobal(QPoint(30, 15))
+        with patch.object(dock_module.QCursor, "pos", return_value=entry_point):
+            # 悬停防抖尚未触发前顺手点击：直接展开，且再点也不会误关。
+            self.enter(dock, entry_point)
+            self.click(dock)
+            self.assertTrue(dock.expanded)
+            self.assertTrue(dock._hover_watch.isActive())
+            self.advance(.3)
+            self.click(dock)
+            self.assertTrue(dock.expanded)
+            self.assertFalse(dock.animating)
+            # 移出保持区后仍正常自动回收。
+        with patch.object(dock_module.QCursor, "pos", return_value=QPoint(10, 10)):
+            dock._check_hover_leave()
+            self.advance(.25)
+            dock._check_hover_leave()
+            self.assertFalse(dock.expanded)
+            self.advance(.3)
+        # 悬停模式下拖动主入口仍只调整位置，不触发误展开。
+        start = dock.mapToGlobal(QPoint(30, 15))
+        with patch.object(dock_module.QCursor, "pos", return_value=start):
+            self.mouse(dock, Type.MouseButtonPress, start)
+            self.mouse(dock, Type.MouseMove, start + QPoint(0, 60))
+            self.mouse(dock, Type.MouseButtonRelease, start + QPoint(0, 60))
+            self.assertFalse(dock.expanded)
+            self.assertGreater(self.app.data["settings"]["sideDockY"], .5)
+
+    def test_toggling_hover_mode_and_empty_dock_clean_up_timers(self):
+        dock = self.open(*titled("一"), sideDockHoverExpand=True)
+        self.app.remove_note(self.app.notes["0"])
+        spin(.02)
+        entry_point = dock.mapToGlobal(QPoint(30, 15))
+        with patch.object(dock_module.QCursor, "pos", return_value=entry_point):
+            self.enter(dock, entry_point)
+            self.assertFalse(dock._hover_open.isActive())
+            self.assertFalse(dock.expanded)
+        self.app.new_note()
+        spin(.02)
+        with patch.object(dock_module.QCursor, "pos", return_value=entry_point):
+            self.enter(dock, entry_point)
+            dock._open_on_hover()
+            self.advance(.3)
+        # 关闭悬停展开：停止巡检，恢复为手动模式，不自动收起。
+        self.app.toggle_side_dock_hover()
+        self.assertFalse(dock._hover_watch.isActive())
+        with patch.object(dock_module.QCursor, "pos", return_value=QPoint(10, 10)):
+            self.advance(.4)
+            dock._check_hover_leave()
+            self.assertTrue(dock.expanded)
+        # 再次开启悬停展开：立即开始巡检并在鼠标位于外部时收起。
+        self.app.toggle_side_dock_hover()
+        self.assertTrue(dock._hover_watch.isActive())
+        with patch.object(dock_module.QCursor, "pos", return_value=QPoint(10, 10)):
+            dock._check_hover_leave()
+            self.advance(.25)
+            dock._check_hover_leave()
+            self.assertFalse(dock.expanded)
+        # 关闭收纳模式：清理全部悬停定时器。
+        self.app.toggle_side_dock()
+        spin(.02)
+        self.assertFalse(dock._hover_open.isActive() or dock._hover_watch.isActive())
 
 
 if __name__ == "__main__":

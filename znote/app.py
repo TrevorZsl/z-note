@@ -103,6 +103,7 @@ def migrate(data):
     settings = data["settings"]
     settings.setdefault("sideDock", True)
     settings.setdefault("sideDockY", 0.5)
+    settings.setdefault("sideDockHoverExpand", False)
     if settings.get("fontFamily") not in FONT_CHOICES:
         settings["fontFamily"] = "classic"
     if "toggleHotkey" in settings:
@@ -301,6 +302,13 @@ class App(QObject):
         self._dock_action.setChecked(enabled)
         self.schedule_save()
         self.request_dock_refresh()
+
+    def toggle_side_dock_hover(self):
+        enabled = not self.data["settings"].get("sideDockHoverExpand", False)
+        self.data["settings"]["sideDockHoverExpand"] = enabled
+        self._dock_hover_action.setChecked(enabled)
+        self.dock.sync_hover_mode()
+        self.schedule_save()
 
     def set_opacity(self, percent):
         self.motion.finish_all()
@@ -545,6 +553,10 @@ class App(QObject):
         self._dock_action.setCheckable(True)
         self._dock_action.setChecked(self.data["settings"]["sideDock"])
         self._dock_action.triggered.connect(lambda _checked: self.toggle_side_dock())
+        self._dock_hover_action = self._menu.addAction("悬停展开收纳")
+        self._dock_hover_action.setCheckable(True)
+        self._dock_hover_action.setChecked(self.data["settings"]["sideDockHoverExpand"])
+        self._dock_hover_action.triggered.connect(lambda _checked: self.toggle_side_dock_hover())
         self._menu.addAction("清除记录与回收站…", self.open_history)
         self._settings_action = self._menu.addAction("", self.open_settings)
         self._menu.addSeparator()

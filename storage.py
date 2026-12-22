@@ -13,7 +13,8 @@ BACKUP_DIR = os.path.join(DATA_DIR, "backup")
 
 DEFAULT_SETTINGS = {"autostart": False, "showOnStartup": True,
                     "opacity": 1.0, "color": "白", "fontSize": 11,
-                    "fontFamily": "classic", "sideDock": True, "sideDockY": 0.5}
+                    "fontFamily": "classic", "sideDock": True, "sideDockY": 0.5,
+                    "sideDockHoverExpand": False}
 
 def load_data():
     if not os.path.exists(DATA_FILE):

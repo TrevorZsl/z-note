@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QCursor, QFontMetrics, QGuiApplication, QPaint
 from PySide6.QtWidgets import QApplication, QWidget
 
 from . import motion, platform
+from .panel import ui_scale
 from .popups import NOTE_BG, ContextMenu, SideTooltip, ui_font
 from .widgets import load_icon
 
@@ -179,6 +180,7 @@ class Bookmark(EdgeWindow):
 
     def enterEvent(self, event):
         self.set_hovered(True)
+        self.dock.pointer_entered_item()
 
     def leaveEvent(self, event):
         if not self._menu_open:
@@ -260,6 +262,9 @@ class HideAllButton(EdgeWindow):
         # 左侧有系统阴影，视觉中心偏左，图标右移 2px 补偿。
         self.draw_icon(painter, self._icon, self.base_width / 2 + 2, self.bar_height / 2)
 
+    def enterEvent(self, event):
+        self.dock.pointer_entered_item()
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self.dock.idle():
             self._press = event.globalPosition().toPoint()
@@ -302,6 +307,10 @@ class SideDock(EdgeWindow):
         self._transition = QTimer(self, timeout=self._transition_frame, **precise)
         self._scroll = QTimer(self, timeout=self._scroll_frame, **precise)
         self._empty = QTimer(self, singleShot=True, interval=1200, timeout=SideTooltip.hide)
+        self._hover_open = QTimer(self, singleShot=True, interval=round(motion.DOCK_HOVER_OPEN * 1000),
+                                  timeout=self._open_on_hover)
+        self._hover_watch = QTimer(self, interval=50, timeout=self._check_hover_leave)
+        self._outside_since = None
         self.hide_all_button = HideAllButton(self)
 
     def refont(self):
@@ -323,7 +332,8 @@ class SideDock(EdgeWindow):
 
     def draw(self, painter):
         painter.fillRect(0, 0, self.width(), self.bar_height, NOTE_BG)
-        text = "收起" if self.expanded else "展开" if self.underMouse() and self._rows else "z-note"
+        text = "z-note" if self.hover_expand_enabled else (
+            "收起" if self.expanded else "展开" if self.underMouse() and self._rows else "z-note")
         center = self.base_width // 2 + 8
         # 补偿英文小写字形的视觉中心偏下。
         area = QRect(center - self.base_width, -2 if text == "z-note" else 0, 2 * self.base_width, self.bar_height)
@@ -374,6 +384,7 @@ class SideDock(EdgeWindow):
         self._rows = ordered + list(remaining.values())
         self._sync_blank_numbers()
         if not settings.get("sideDock", True):
+            self._stop_hover()
             self._hide_empty_tip()
             self._transition.stop()
             self.expanded, self._offset = False, 0
@@ -383,6 +394,7 @@ class SideDock(EdgeWindow):
         if self._rows:
             self._hide_empty_tip()
         else:
+            self._stop_hover()
             self.expanded = False
             self._transition.stop()
         self.update()
@@ -609,11 +621,111 @@ class SideDock(EdgeWindow):
         self.refresh()
         self.app.schedule_save()
 
+    # ---- 悬停展开与自动回收 ----
+    @property
+    def hover_expand_enabled(self):
+        return bool(self.app.data["settings"].get("sideDockHoverExpand", False))
+
+    def _stop_hover(self):
+        self._hover_open.stop()
+        self._hover_watch.stop()
+        self._outside_since = None
+
+    def sync_hover_mode(self):
+        """切换「悬停展开收纳」开关后同步定时器。"""
+        self.update()
+        if not self.hover_expand_enabled or not self.app.data["settings"].get("sideDock", True) or not self._rows:
+            self._stop_hover()
+            return
+        if self.expanded:
+            self._outside_since = None
+            if not self._hover_watch.isActive():
+                self._hover_watch.start()
+
+    def _keep_open_rect(self):
+        """展开期间覆盖主入口、书签列、空隙与一键隐藏按钮的连续保持区。"""
+        edge = QGuiApplication.primaryScreen().geometry().width()
+        scale = ui_scale()
+        h_margin, v_margin = round(12 * scale), round(10 * scale)
+        left = edge - self.bookmark_width - Bookmark.HOVER_EXTENSION - h_margin
+        page_count = min(self._capacity, max(0, len(self._rows) - self._offset))
+        bottom = self._bar_y + self.bar_height
+        if page_count:
+            bottom = self._first_row + page_count * self._row_step - self.ROW_GAP
+            if any(note.get("visible", True) for note in self._rows):
+                bottom += self.ENTRY_GAP + self.hide_all_button.bar_height
+        top = min(self._bar_y, self.y_position) - v_margin
+        bottom = max(bottom, self.y_position + self.bar_height) + v_margin
+        return QRect(left, top, edge - left, max(1, bottom - top))
+
+    def _busy_with_interaction(self):
+        return (self.sorting is not None or self._press is not None or self.scrolling
+                or self.hide_all_button._press is not None
+                or any(b._press is not None or b._menu_open for b in self.bookmarks.values()))
+
+    def _pointer_in_dock(self, point=None):
+        pos = QCursor.pos() if point is None else point
+        if self._keep_open_rect().contains(pos):
+            return True
+        under = QApplication.widgetAt(pos)
+        return under is self or under is self.hide_all_button or under in self.bookmarks.values()
+
+    def _expand_from_hover(self):
+        self._hover_open.stop()
+        self._outside_since = None
+        if not self.expanded:
+            self.expanded = True
+            self._layout(animate=True)
+        if not self._hover_watch.isActive():
+            self._hover_watch.start()
+
+    def _open_on_hover(self):
+        if not self.hover_expand_enabled or self.expanded or not self._rows or self._press is not None:
+            return
+        if self.geometry().contains(QCursor.pos()):
+            self._expand_from_hover()
+
+    def pointer_entered_item(self):
+        if not self.hover_expand_enabled:
+            return
+        if self.expanded:
+            self._outside_since = None
+            if not self._hover_watch.isActive():
+                self._hover_watch.start()
+        elif self.animating and self._rows:
+            self._expand_from_hover()
+
+    def _check_hover_leave(self):
+        if not self.hover_expand_enabled or not self.expanded:
+            self._stop_hover()
+            return
+        if self._busy_with_interaction() or self._pointer_in_dock():
+            self._outside_since = None
+            return
+        now = time.perf_counter()
+        if self._outside_since is None:
+            self._outside_since = now
+        elif now - self._outside_since >= motion.DOCK_HOVER_LEAVE:
+            self._stop_hover()
+            self.expanded = False
+            self._layout(animate=True)
+
     # ---- 主入口 ----
     def enterEvent(self, event):
         self.update()
+        if not self.hover_expand_enabled or not self._rows or self._press is not None:
+            return
+        if self.expanded:
+            self._outside_since = None
+            if not self._hover_watch.isActive():
+                self._hover_watch.start()
+        elif self.animating:
+            self._expand_from_hover()
+        else:
+            self._hover_open.start()
 
     def leaveEvent(self, event):
+        self._hover_open.stop()
         self._hide_empty_tip()
         self.update()
 
@@ -625,6 +737,8 @@ class SideDock(EdgeWindow):
     def mousePressEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        self._hover_open.stop()
+        self._outside_since = None
         if self.scrolling:
             self._layout()
         self._press = event.globalPosition().toPoint(), self.y_position
@@ -653,6 +767,9 @@ class SideDock(EdgeWindow):
         elif not self._rows:
             SideTooltip.show_for(self, "暂无便签", work_area())
             self._empty.start()
+        elif self.hover_expand_enabled:
+            if not self.expanded:
+                self._expand_from_hover()
         else:
             self.expanded = not self.expanded
             self._layout(animate=True)
@@ -678,6 +795,7 @@ class SideDock(EdgeWindow):
                 min(work.bottom() - rect.bottom(), max(work.top() - rect.top(), int(dy * scale))))
 
     def stop(self):
+        self._stop_hover()
         self._hide_empty_tip()
         self._transition.stop()
         self._clear_bookmarks()
