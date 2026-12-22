@@ -89,22 +89,31 @@ class DockTests(AppCase):
     def test_animation_follows_the_curves_and_reverses_in_place(self):
         dock = self.open()
         entry = dock.y_position
+        target0 = entry + dock.bar_height + dock.ENTRY_GAP
+        target2 = target0 + 2 * dock._row_step
         self.click(dock)
-        mark = dock.bookmarks["0"]
-        self.assertEqual((mark.y_position, mark.windowOpacity()), (entry, 0))
-        self.advance(.105)
-        target = dock.bar_height + dock.ENTRY_GAP
-        self.assertAlmostEqual(mark.y_position, entry + target * .875, delta=1)
-        self.assertAlmostEqual(mark.windowOpacity(), .875, delta=.01)
-        middle = mark.y_position
+        mark0, mark2 = dock.bookmarks["0"], dock.bookmarks["2"]
+        self.assertEqual((mark0.y_position, mark0.slide_offset, mark0.windowOpacity()),
+                         (target0, mark0.visible_width, 0))
+        self.assertEqual((mark2.y_position, mark2.slide_offset, mark2.windowOpacity()),
+                         (target2, mark2.visible_width, 0))
+        self.advance(.09)
+        self.assertEqual((mark0.y_position, mark2.y_position), (target0, target2))
+        self.assertLess(mark0.slide_offset, mark2.slide_offset)
+        self.assertGreater(dock._expand_progress, 0)
+        self.assertLess(dock._expand_progress, 1)
+        mid_progress, mid_slide0 = dock._expand_progress, mark0.slide_offset
         self.click(dock)
-        self.assertEqual(mark.y_position, middle)
-        self.advance(.08)
-        self.assertAlmostEqual(mark.y_position, middle + (entry - middle) * .25, delta=1)
+        self.assertEqual((dock._expand_progress, mark0.slide_offset), (mid_progress, mid_slide0))
+        self.advance(.04)
+        self.assertLess(dock._expand_progress, mid_progress)
+        self.assertEqual((mark0.y_position, mark2.y_position), (target0, target2))
+        self.assertGreater(mark2.slide_offset, mark0.slide_offset)
         self.click(dock)
-        self.assertIs(dock.bookmarks["0"], mark)
+        self.assertIs(dock.bookmarks["0"], mark0)
         self.advance(.3)
-        self.assertEqual((mark.y_position, mark.windowOpacity()), (entry + target, 1))
+        self.assertEqual((mark0.y_position, mark0.slide_offset, mark0.windowOpacity(), dock._expand_progress),
+                         (target0, 0, 1, 1.0))
 
     def test_group_moves_up_at_the_bottom_and_keeps_the_saved_position(self):
         dock = self.open(sideDockY=1.0)

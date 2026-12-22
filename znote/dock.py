@@ -49,6 +49,7 @@ class EdgeWindow(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.dock, self.base_width, self.bar_height = dock, width, height
         self.extension = 0      # 悬停时向左多伸出的宽度
+        self.slide_offset = 0   # 展开/收起时向右缩回屏幕边缘的距离
         self.y_position = 0     # 未裁切时的上边缘
         self._clipped = 0       # 滚动到边缘时，上方被裁掉的高度
         self._press = None
@@ -78,7 +79,8 @@ class EdgeWindow(QWidget):
             self._clipped = top - self.y_position
             self.update()
         edge = QGuiApplication.primaryScreen().geometry().width()
-        rect = QRect(edge - self.visible_width, top, self.visible_width + OVERHANG, bottom - top)
+        slide = min(self.visible_width, max(0, round(self.slide_offset)))
+        rect = QRect(edge - self.visible_width + slide, top, self.visible_width + OVERHANG - slide, bottom - top)
         if batch is not None and self.isVisible():
             batch.append((self, rect))  # 已显示的窗口稍后一次性提交
         else:
@@ -152,7 +154,7 @@ class Bookmark(EdgeWindow):
 
     # ---- 悬停伸出 ----
     def slide(self, target):
-        if self.dock.sorting is self or self.dock.scrolling:
+        if self.dock.sorting is self or self.dock.scrolling or self.dock.animating:
             return
         self._hover.stop()
         if target == self.extension:
@@ -295,6 +297,7 @@ class SideDock(EdgeWindow):
         self.setFont(font)
         self.app = app
         self.expanded = False
+        self._expand_progress = 0.0  # 0 收起，1 展开；用于错峰侧滑与三角平滑旋转
         self.sorting = None     # 正在拖动排序的书签
         self.bookmarks = {}
         self._rows = []
@@ -342,7 +345,20 @@ class SideDock(EdgeWindow):
         painter.setFont(self.font())
         painter.setPen(QColor("#1F2328"))
         painter.drawText(area, Qt.AlignmentFlag.AlignCenter, text)
-        self.draw_icon(painter, self._disclosure[self.expanded], 19, self.bar_height / 2 - self.expanded)
+        progress = self._expand_progress
+        if 0 < progress < 1:
+            eased = motion.ease_out(progress, 3)
+            icon = self._disclosure[0]
+            size = icon.deviceIndependentSize()
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.translate(19, self.bar_height / 2 - eased)
+            painter.rotate(90 * eased)
+            painter.drawPixmap(QPointF(-size.width() / 2, -size.height() / 2), icon)
+            painter.restore()
+        else:
+            opened = progress >= 1
+            self.draw_icon(painter, self._disclosure[opened], 19, self.bar_height / 2 - opened)
 
     # ---- 数据 ----
     def _sync_blank_numbers(self):
@@ -390,7 +406,7 @@ class SideDock(EdgeWindow):
             self._hover_suppressed = False
             self._hide_empty_tip()
             self._transition.stop()
-            self.expanded, self._offset = False, 0
+            self.expanded, self._expand_progress, self._offset = False, 0.0, 0
             self._clear_bookmarks()
             self.hide()
             return
@@ -399,7 +415,7 @@ class SideDock(EdgeWindow):
         else:
             self._stop_hover()
             self._hover_suppressed = False
-            self.expanded = False
+            self.expanded, self._expand_progress = False, 0.0
             self._transition.stop()
         self.update()
         if not self.animating:
@@ -459,12 +475,17 @@ class SideDock(EdgeWindow):
         if not self.expanded:
             self._bar_y = int(min(work_bottom - 8 - self.bar_height, max(work_top + 8, self._anchor_y)))
             if animate:
-                windows = [*self.bookmarks.values(), *([button] if button.isVisible() else [])]
-                self._animate_layout([(window, self._bar_y) for window in windows])
-                return
+                windows = sorted(self.bookmarks.values(), key=lambda window: window.y_position)
+                if button.isVisible():
+                    windows.append(button)
+                if windows or self.y_position != self._bar_y:
+                    self._animate_layout([(window, window.y_position) for window in windows])
+                    return
+            self._expand_progress = 0.0
             self._offset = 0
             self._clear_bookmarks()
             self.place_at(self._bar_y)
+            self.update()
             return
         # 一键隐藏按钮固定占书签组最下面一行；它出现或消失时书签的容量和位置都不变。
         button_room = self.ENTRY_GAP + button.bar_height
@@ -487,42 +508,80 @@ class SideDock(EdgeWindow):
             self._animate_layout(slots)
             return
         batch = []
+        self._expand_progress = 1.0
         # 拖动主入口时窗口层级不变，已显示的书签不必每次移动都重新置顶。
         lift = y is None
         self.place_at(self._bar_y, batch, lift=lift)
         for window, target in slots:
+            window.slide_offset = 0
             window.setWindowOpacity(1)
             window.place_at(target, batch, lift=lift)
         platform.move_windows(batch)
+        self.update()
 
     def _animate_layout(self, slots):
-        start = self.y_position
+        start_y = self.y_position
+        start_progress = self._expand_progress
+        opening = self.expanded
         moving = []
         for window, target in slots:
+            if isinstance(window, Bookmark):
+                window._hover.stop()
+                window.tip.cancel()
+            elif window is self.hide_all_button:
+                window.tip.cancel()
             if not window.isVisible():
+                window.slide_offset = window.visible_width
                 window.setWindowOpacity(0)
-                window.place_at(start)
-            moving.append((window, window.y_position, target, window.windowOpacity()))
+                window.place_at(target)
+            moving.append((window, window.y_position, target))
         platform.lift(self, topmost=True)
         self.update()
-        self._move = start, self._bar_y, moving, time.perf_counter()
+        base = motion.DOCK_OPEN if opening else motion.DOCK_CLOSE
+        remaining = abs((1.0 if opening else 0.0) - start_progress)
+        duration = base * max(0.25, remaining)
+        self._move = start_y, self._bar_y, start_progress, duration, moving, time.perf_counter()
         self._transition.start()
 
     def _transition_frame(self):
-        start, end, moving, began = self._move
+        start_y, end_y, start_progress, duration, moving, began = self._move
         opening = self.expanded
-        elapsed = (time.perf_counter() - began) / (motion.DOCK_OPEN if opening else motion.DOCK_CLOSE)
+        elapsed = (time.perf_counter() - began) / duration
         if elapsed >= 1:
+            self._expand_progress = 1.0 if opening else 0.0
             self._layout()
+            if opening:
+                self._restore_hover()
             return
-        # 展开先拉开间距再减速，收起时向入口加速并淡出。
-        progress = motion.ease_out(elapsed, 3) if opening else elapsed ** 2
+        target_progress = 1.0 if opening else 0.0
+        progress = start_progress + (target_progress - start_progress) * elapsed
+        self._expand_progress = progress
+        bar_ease = motion.ease_out(elapsed, 4 if opening else 3)
         batch = []
-        self.move_to(start + (end - start) * progress, batch=batch)
-        for window, origin, target, opacity in moving:
-            window.setWindowOpacity(opacity + (opening - opacity) * progress)
-            window.move_to(origin + (target - origin) * progress, batch=batch)
+        if start_y != end_y:
+            self.move_to(start_y + (end_y - start_y) * bar_ease, batch=batch)
+        count = len(moving)
+        stagger_span = min(motion.DOCK_STAGGER, 0.085 * max(0, count - 1))
+        item_window = 1.0 - stagger_span
+        for index, (window, origin_y, target_y) in enumerate(moving):
+            delay = (index / max(1, count - 1)) * stagger_span if count > 1 else 0.0
+            local = min(1.0, max(0.0, (progress - delay) / item_window))
+            if opening:
+                motion_t = motion.ease_out(local, 4)
+                opacity = min(1.0, local / 0.45) if local > 0 else 0.0
+            else:
+                back = 1.0 - local
+                motion_t = 1.0 - (0.35 * back + 0.65 * back * back)
+                opacity = max(0.0, 1.0 - (back ** 1.4) * 0.85) if local > 0 else 0.0
+            slide = round((1.0 - motion_t) * window.visible_width)
+            y = origin_y + (target_y - origin_y) * bar_ease if origin_y != target_y else target_y
+            if abs(window.windowOpacity() - opacity) > 1e-3:
+                window.setWindowOpacity(opacity)
+            if window.slide_offset != slide or window.y_position != round(y):
+                window.slide_offset = slide
+                window.move_to(y, batch=batch)
         platform.move_windows(batch)
+        self.update()
 
     # ---- 滚动 ----
     def wheel(self, delta):
@@ -828,5 +887,6 @@ class SideDock(EdgeWindow):
         self._stop_hover()
         self._hide_empty_tip()
         self._transition.stop()
+        self._expand_progress = 0.0
         self._clear_bookmarks()
         self.hide()
