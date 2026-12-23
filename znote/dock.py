@@ -20,6 +20,13 @@ def work_area():
     return area.left(), area.top(), area.left() + area.width(), area.top() + area.height()
 
 
+def screen_on_right():
+    """主屏右边是否紧挨着另一块屏幕。"""
+    primary = QGuiApplication.primaryScreen().geometry()
+    beside = QRect(primary.width(), 0, 1, primary.height())
+    return any(screen.geometry().intersects(beside) for screen in QGuiApplication.screens())
+
+
 def note_label(note):
     """标题，没有时取第一行有内容的正文。"""
     title = (note.get("title") or "").strip()
@@ -80,7 +87,12 @@ class EdgeWindow(QWidget):
             self.update()
         edge = QGuiApplication.primaryScreen().geometry().width()
         slide = min(self.visible_width, max(0, round(self.slide_offset)))
-        rect = QRect(edge - self.visible_width + slide, top, self.visible_width + OVERHANG - slide, bottom - top)
+        # 滑动时只平移，宽度不变：逐帧改宽度会重建画布而掉帧。
+        width = self.visible_width + OVERHANG
+        if screen_on_right():   # 右端只到屏幕边缘，不露到右边的屏幕上；系统阴影不会跨屏
+            slide = min(slide, self.visible_width - 1)
+            width = self.visible_width - slide
+        rect = QRect(edge - self.visible_width + slide, top, width, bottom - top)
         if batch is not None and self.isVisible():
             batch.append((self, rect))  # 已显示的窗口稍后一次性提交
         else:
@@ -317,6 +329,18 @@ class SideDock(EdgeWindow):
         self._hover_opened_at = None
         self._hover_suppressed = False
         self.hide_all_button = HideAllButton(self)
+        # 接上、拔掉或重新排列屏幕后，窗口右端要不要伸出去会变。
+        for screen in QGuiApplication.screens():
+            screen.geometryChanged.connect(self._screens_changed)
+        QGuiApplication.instance().screenAdded.connect(self._screen_added)
+        QGuiApplication.instance().screenRemoved.connect(self._screens_changed)
+
+    def _screen_added(self, screen):
+        screen.geometryChanged.connect(self._screens_changed)
+        self._screens_changed()
+
+    def _screens_changed(self, *_):
+        self.app.request_dock_refresh()
 
     def refont(self):
         """只换字体，书签尺寸不变。"""

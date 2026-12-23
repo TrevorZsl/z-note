@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QEnterEvent, QGuiApplication, QMouseEvent
 
 from test_app import AppCase, spin
@@ -114,6 +114,54 @@ class DockTests(AppCase):
         self.advance(.3)
         self.assertEqual((mark0.y_position, mark0.slide_offset, mark0.windowOpacity(), dock._expand_progress),
                          (target0, 0, 1, 1.0))
+
+    def screens(self, *others):
+        """替换屏幕列表：主屏加上给定位置的其他屏幕。"""
+        rects = [QGuiApplication.primaryScreen().geometry(), *others]
+        return patch.object(dock_module.QGuiApplication, "screens",
+                            return_value=[SimpleNamespace(geometry=lambda rect=rect: rect) for rect in rects])
+
+    def test_sliding_only_moves_windows_without_resizing(self):
+        edge = QGuiApplication.primaryScreen().geometry().width()
+        dock = self.open()
+        # 上方的屏幕即使比主屏宽，也不算在右侧。
+        for others in ((), (QRect(400, -1080, edge, 1080),)):
+            with self.screens(*others):
+                for _ in range(2):      # 展开中途，再收起中途
+                    self.click(dock)
+                    self.advance(.09)
+                    mark = dock.bookmarks["1"]
+                    self.assertTrue(0 < mark.slide_offset < mark.visible_width)
+                    self.assertEqual(mark.x(), edge - mark.visible_width + mark.slide_offset)
+                    self.assertEqual(mark.width(), mark.visible_width + dock_module.OVERHANG)
+                    self.advance(.3)
+
+    def test_nothing_reaches_a_screen_on_the_right(self):
+        edge = QGuiApplication.primaryScreen().geometry().width()
+        dock = self.open()
+        with self.screens(QRect(edge, 0, 1920, 1080)):
+            dock.refresh()
+            self.assertEqual((dock.x(), dock.width()), (edge - dock.visible_width, dock.visible_width))
+            for _ in range(2):          # 展开，再收起
+                self.click(dock)
+                for _ in range(12):
+                    for window in (dock, dock.hide_all_button, *dock.bookmarks.values()):
+                        if window.isVisible():
+                            self.assertEqual(window.geometry().right(), edge - 1)
+                            self.assertEqual(window.x(), edge - max(1, window.visible_width - window.slide_offset))
+                    self.advance(.03)
+
+    def test_connecting_a_screen_on_the_right_updates_the_dock(self):
+        edge = QGuiApplication.primaryScreen().geometry().width()
+        dock = self.open()
+        self.expand()
+        for others, right in (((QRect(edge, 0, 1920, 1080),), edge - 1), ((), edge + dock_module.OVERHANG - 1)):
+            with self.screens(*others):
+                app.screenAdded.emit(QGuiApplication.primaryScreen())
+                spin(.02)
+                self.assertTrue(dock.expanded)
+                for window in (dock, dock.hide_all_button, *dock.bookmarks.values()):
+                    self.assertEqual(window.geometry().right(), right)
 
     def test_group_moves_up_at_the_bottom_and_keeps_the_saved_position(self):
         dock = self.open(sideDockY=1.0)
