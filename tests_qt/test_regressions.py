@@ -361,7 +361,7 @@ class WindowTests(Case):
     def test_footer_labels_do_not_overlap_the_button(self):
         """20e0977、b1cae39：底栏文字和加号在任意宽度下不重叠。"""
         self.open([line("todo", "x", True)] * 120)
-        for width in range(280, 700, 17):
+        for width in range(self.window.minimumWidth(), 700, 17):
             self.window.resize(width, 340)
             pill, clear = self.window.pill.geometry(), self.window.clear.geometry()
             self.assertGreaterEqual(clear.x(), pill.x() + pill.width())

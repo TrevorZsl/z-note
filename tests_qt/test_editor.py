@@ -327,7 +327,7 @@ class WindowTests(EditorCase):
         for left, right in ((True, False), (False, True), (False, False)):
             for top, bottom in ((True, False), (False, True), (False, False)):
                 for dx, dy in ((40, 30), (-40, -30), (900, 900), (-900, -900)):
-                    result = NoteWindow.resized(rect, dx, dy, (left, right, top, bottom))
+                    result = NoteWindow.resized(rect, dx, dy, (left, right, top, bottom), 280)
                     self.assertGreaterEqual(result.width(), 280)
                     self.assertGreaterEqual(result.height(), 230)
                     if left:

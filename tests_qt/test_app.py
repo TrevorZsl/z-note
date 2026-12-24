@@ -14,8 +14,9 @@ from PySide6.QtTest import QTest
 from test_editor import EditorCase, app, line, note
 
 import storage
-from znote import hotkeys, platform, visibility
+from znote import fonts, hotkeys, platform, visibility
 from znote import app as application
+from znote.editor import EditorStyle
 from znote.panel import pointer_work_area
 from znote.popups import ContextMenu
 
@@ -165,6 +166,91 @@ class TitleTests(EditorCase):
             app.sendEvent(chip.edit, QFocusEvent(QEvent.Type.FocusOut))
         self.assertIsNone(chip.edit)
         self.assertEqual(self.window.note["title"], "abc")
+
+    def ink_width(self, edit):
+        """输入框里实际画出的文字宽度，不含光标。"""
+        edit.deselect()
+        edit.setReadOnly(True)
+        image = edit.grab().toImage()
+        columns = [x for x in range(image.width())
+                   if any(image.pixelColor(x, y).lightness() < 200 for y in range(image.height()))]
+        edit.setReadOnly(False)
+        return columns[-1] - columns[0] + 1
+
+    def test_editing_shows_the_whole_title(self):
+        chip = self.edit_title()
+        self.window.resize(700, 340)
+        for text in ("SDDSSSSSCSD", "覆盖率差值换成比值", "WWWfffjjj", "i"):
+            with self.subTest(text):
+                chip.edit.clear()
+                for char in text:
+                    chip.edit.insert(char)
+                shown = self.ink_width(chip.edit)
+                chip.edit.resize(chip.edit.width() + 200, chip.edit.height())
+                self.assertEqual(shown, self.ink_width(chip.edit))
+
+    def test_overlong_title_never_shows_part_of_a_character(self):
+        chip = self.edit_title()
+        self.window.resize(480, 340)
+        chip.edit.setText("国")
+        single = self.ink_width(chip.edit)
+        advance = chip.fontMetrics().horizontalAdvance("国")
+        for width in range(480, 480 + advance):
+            self.window.resize(width, 340)
+            chip.edit.setText("国" * 40)
+            for position in (40, 30, 20, 0, 10, 25):
+                with self.subTest(width=width, position=position):
+                    chip.edit.setCursorPosition(position)
+                    self.assertEqual((self.ink_width(chip.edit) - single) % advance, 0)
+
+    def test_narrowest_note_fits_one_character_and_the_ellipsis(self):
+        """最窄宽度随字体和缩放变化：编辑时放得下一个整字，改完后省略号不出框。"""
+        chip = self.edit_title()
+        widths = set()
+        for family in ("classic", "yahei"):
+            for dpi in (96, 144, 192):
+                self.window.set_style(EditorStyle(fonts.families(family), 11, dpi))
+                self.window.resize(1, 340)
+                widths.add(self.window.width())
+                for char in "国W😀":
+                    with self.subTest(family=family, dpi=dpi, char=char):
+                        QTest.mouseClick(chip, Qt.MouseButton.LeftButton, pos=QPoint(10, 10))
+                        chip.edit.setText(char)
+                        shown = self.ink_width(chip.edit)
+                        chip.edit.resize(chip.edit.width() + 200, chip.edit.height())
+                        self.assertEqual(shown, self.ink_width(chip.edit))
+                        chip.edit.setText(char * 20)
+                        chip.commit()
+                        self.assertLessEqual(chip.fontMetrics().horizontalAdvance("…"), chip.width() - 36)
+                        self.assertLessEqual(chip.geometry().right(), self.window.buttons["columns-2"].x())
+        self.assertGreater(len(widths), 1)
+
+    def test_title_being_edited_stays_centered(self):
+        """放得下时居中；放不下时，看得见的整字也居中。"""
+        chip = self.edit_title()
+        for dpi in (96, 144, 192):
+            self.window.set_style(EditorStyle(fonts.families("classic"), 11, dpi))
+            for width in (1, 430, 445, 900):
+                self.window.resize(width, 340)
+                QTest.mouseClick(chip, Qt.MouseButton.LeftButton, pos=QPoint(10, 10))
+                chip.edit.setText("国" * 12)
+                chip.edit.setReadOnly(True)     # 不画光标
+                for position in (12, 6, 0, 9):
+                    with self.subTest(dpi=dpi, width=width, position=position):
+                        chip.edit.setCursorPosition(position)
+                        image = chip.grab().toImage()
+                        columns = [x for x in range(4, image.width() - 4)
+                                   if any(image.pixelColor(x, y).lightness() < 170 for y in range(6, image.height() - 6))]
+                        self.assertLessEqual(abs(columns[0] - (image.width() - 1 - columns[-1])), 3)
+                chip.commit()
+
+    def test_larger_font_widens_a_note_that_became_too_narrow(self):
+        self.open(w=300)
+        self.window.resize(1, 340)
+        narrow = self.window.width()
+        self.window.set_style(EditorStyle(fonts.families("classic"), 11, 192))
+        self.assertGreater(self.window.width(), narrow)
+        self.assertEqual(self.window.width(), self.window.minimumWidth())
 
     def test_composing_widens_the_chip_without_saving(self):
         chip = self.edit_title()

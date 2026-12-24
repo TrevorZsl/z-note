@@ -3,12 +3,13 @@ from datetime import datetime
 import json
 
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPalette, QPen
-from PySide6.QtWidgets import QLineEdit, QWidget
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QInputMethodEvent, QPainter, QPalette,
+                           QPen)
+from PySide6.QtWidgets import QLineEdit, QStyle, QStyleOptionFrame, QWidget
 
 from . import lines as ops
 from . import platform
-from .editor import LINES_MIME, Columns, NoteEditor
+from .editor import LINES_MIME, Columns, NoteEditor, from_utf16
 from .popups import ContextMenu, Tooltip
 from .widgets import ToolButton, VerticalThumb, load_icon
 
@@ -18,7 +19,11 @@ EDGE = 7              # 窗口边缘可拖拽调大小的宽度
 CORNER = RADIUS + 4   # 四角斜向拉伸热区
 INSET = RADIUS + 4
 COLUMN_GAP = 14
-MIN_WIDTH, MIN_TWO_COLUMN_WIDTH, MIN_HEIGHT = 280, 520, 230
+MIN_TWO_COLUMN_WIDTH, MIN_HEIGHT = 520, 230
+# 工具栏按钮（宽 30）和它后面的间距，左侧从左往右、右侧从右往左。
+LEFT_BUTTONS = ("pin", 4), ("arrow-down-to-line", 10)
+RIGHT_BUTTONS = ("minus", 7), ("plus", 10), ("trash", 10)
+TOOLBAR_LEFT, TOOLBAR_RIGHT, TOOLBAR_COLUMNS = INSET + 3, INSET + 8, 41    # 41：双栏按钮和间距
 END = (1 << 30, 1 << 30)    # 光标放到正文末尾，由编辑器收到有效范围
 
 
@@ -27,7 +32,7 @@ class _TitleEdit(QLineEdit):
 
     def __init__(self, chip):
         super().__init__(chip.note.get("title", ""), chip)
-        self.preedit = ""
+        self.preedit, self._preedit_cursor = "", 0
         self.setFrame(False)
         self.setFont(chip.font())
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -38,11 +43,14 @@ class _TitleEdit(QLineEdit):
             palette.setColor(role, QColor(color))
         self.setPalette(palette)
         self.textChanged.connect(chip.refit)
+        self.cursorPositionChanged.connect(chip.refit)
 
     def inputMethodEvent(self, event):
         if not self.preedit and event.preeditString():
             self._original = self.text(), self.selectionStart(), self.selectionLength(), self.cursorPosition()
         composing, self.preedit = self.preedit, event.preeditString()
+        self._preedit_cursor = next((item.start for item in event.attributes()
+                                     if item.type == QInputMethodEvent.AttributeType.Cursor), len(self.preedit))
         super().inputMethodEvent(event)
         if composing and not self.preedit and not event.commitString():
             self.restore()
@@ -56,6 +64,47 @@ class _TitleEdit(QLineEdit):
         self.setCursorPosition(cursor)
         if start >= 0:
             self.setSelection(start, length)
+
+    def _visible(self):
+        """标题放不下而横向滚动时，返回 (可画范围, 完整露出的字的范围)，否则返回 None。"""
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        area = self.style().subElementRect(QStyle.SubElement.SE_LineEditContents, option, self)
+        text, cursor = self.text(), from_utf16(self.text(), self.cursorPosition())
+        text = text[:cursor] + self.preedit + text[cursor:]
+        if self.preedit:
+            cursor += from_utf16(self.preedit, self._preedit_cursor)
+        measure = self.fontMetrics().horizontalAdvance
+        room = area.width() - 4
+        if measure(text) < room or max(map(measure, text)) >= room:   # 放得下，或窄到连一个字都放不下
+            return None
+        caret = self.cursorRect().x() + 5     # Qt 的光标矩形比光标左缘多出 5 像素
+        start, end = area.left(), area.right() + 1
+        origin = caret - measure(text[:cursor])
+        stops = [origin + measure(text[:index]) for index in range(len(text) + 1)]
+        whole = [x for x in stops if start <= x <= end]
+        return (start, end), (whole[0], whole[-1]), caret
+
+    def paintEvent(self, event):
+        """把两端只露出一部分的字整个盖住。"""
+        super().paintEvent(event)
+        visible = self._visible()
+        if visible is None:
+            return
+        (start, end), (left, right), caret = visible
+        painter = QPainter(self)
+        painter.fillRect(start, 0, left - start, self.height(), BACKGROUND)
+        right += right == caret     # 留出光标
+        painter.fillRect(right, 0, end - right, self.height(), BACKGROUND)
+
+    def center(self):
+        """滚动后把看得见的字移到胶囊正中；只在胶囊边框以内显示。"""
+        self.grab(QRect(0, 0, 1, 1))    # Qt 在绘制时才更新滚动位置
+        visible, chip = self._visible(), self.parent()
+        if visible:
+            left, right = visible[1]
+            self.move(round((chip.width() - left - right) / 2), self.y())
+        self.setMask(chip.rect().adjusted(3, 0, -3, 0).translated(-self.pos()))
 
     def contextMenuEvent(self, event):
         event.accept()
@@ -83,6 +132,10 @@ class TitleChip(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         Tooltip(self, lambda: None if self.edit else "点击修改标题")
 
+    def minimum(self):
+        """编辑时放得下一个字、平时放得下省略号的宽度。"""
+        return max(map(QFontMetrics(self.font()).horizontalAdvance, "国W😀…")) + 36
+
     def fit(self, maximum):
         self._maximum = maximum
         self.refit()
@@ -93,7 +146,9 @@ class TitleChip(QWidget):
         width = min(self._maximum, max(44, metrics.horizontalAdvance(text or "无标题") + 36))
         self.resize(width, max(28, metrics.height() + 12))
         if self.edit:
-            self.edit.setGeometry(14, 5, max(20, width - 28), self.height() - 10)
+            # Windows 11 样式的输入框左右内边距共占 12 像素，另留光标的位置，少了会切字。
+            self.edit.setGeometry(10, 5, max(20, width - 20), self.height() - 10)
+            self.edit.center()
         self.update()
 
     def mousePressEvent(self, event):
@@ -215,7 +270,7 @@ class NoteWindow(QWidget):
         self._reveal_timer = QTimer(self, singleShot=True, timeout=self._end_dock_reveal)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setMouseTracking(True)
-        self.setMinimumSize(MIN_WIDTH, MIN_HEIGHT)
+        self.setMinimumHeight(MIN_HEIGHT)
         self.setWindowTitle("z-note")
         self.setWindowOpacity(0 if transparent else note["opacity"])
 
@@ -234,6 +289,7 @@ class NoteWindow(QWidget):
             button.clicked.connect(action)
             Tooltip(button, tip)
         self.chip = TitleChip(note, title_font, self._renamed, self)
+        self._fit_minimum()
         self.columns = Columns()
         self.editors, self.thumbs = [], []
         self.divider = Divider(self)
@@ -261,6 +317,11 @@ class NoteWindow(QWidget):
         self._small.setPixelSize(round(9 * style.dpi / 72))
         return title_font
 
+    def _fit_minimum(self):
+        """最窄时工具栏按钮完整，标题框仍放得下一个字；随标题字体变化。"""
+        buttons = sum(30 + gap for _, gap in LEFT_BUTTONS + RIGHT_BUTTONS)
+        self.setMinimumWidth(TOOLBAR_LEFT + buttons + TOOLBAR_COLUMNS + TOOLBAR_RIGHT + self.chip.minimum())
+
     def set_style(self, style):
         self.chip.commit()
         self.chip.setFont(self._use_fonts(style))
@@ -269,6 +330,7 @@ class NoteWindow(QWidget):
             editor.cancel_drag()
             editor.finish_removal()
             editor.set_style(style)
+        self._fit_minimum()
         self._layout()
         self.update()
 
@@ -352,7 +414,7 @@ class NoteWindow(QWidget):
                 self.editors.pop().teardown()
                 self.thumbs.pop().deleteLater()
                 # 旧双栏数据未记录原宽度，按旧版扩宽比例还原。
-                note["w"] = note.pop("singleColumnWidth", max(MIN_WIDTH, round(rect.width() / 1.8)))
+                note["w"] = max(self.minimumWidth(), note.pop("singleColumnWidth", round(rect.width() / 1.8)))
                 target.setWidth(note["w"])
             else:
                 note["singleColumnWidth"] = rect.width()
@@ -497,16 +559,16 @@ class NoteWindow(QWidget):
     def _layout(self):
         width = self.width()
         # 左右按钮的位置沿用原来的间距。
-        x = INSET + 3
-        for name, gap in (("pin", 4), ("arrow-down-to-line", 10)):
+        x = TOOLBAR_LEFT
+        for name, gap in LEFT_BUTTONS:
             self.buttons[name].move(x, 15)
             x += 30 + gap
-        right = width - INSET - 8
-        for name, gap in (("minus", 7), ("plus", 10), ("trash", 10)):
+        right = width - TOOLBAR_RIGHT
+        for name, gap in RIGHT_BUTTONS:
             right -= 30
             self.buttons[name].move(right, 15)
             right -= gap
-        self.chip.fit(max(22, right - x - 41))
+        self.chip.fit(max(22, right - x - TOOLBAR_COLUMNS))
         # 极窄时由双栏按钮让出位置，其余按钮始终完整。
         columns = max(right - 30, x + self.chip.width() + 13)
         self.buttons["columns-2"].setGeometry(columns, 15, max(0, right - columns), 30)
@@ -593,7 +655,7 @@ class NoteWindow(QWidget):
             self.setCursor(platform.drag_cursor(shape))
 
     @staticmethod
-    def resized(rect, dx, dy, edges, minimum=MIN_WIDTH):
+    def resized(rect, dx, dy, edges, minimum):
         """按拖动距离算新矩形；对侧边始终不动。"""
         left, right, top, bottom = edges
         width = max(minimum, rect.width() + (dx if right else -dx if left else 0))
@@ -628,8 +690,8 @@ class NoteWindow(QWidget):
         if self._frame is None:
             self.move(rect.x() + dx, rect.y() + dy)
             return
-        target = self.resized(rect, dx, dy, edges,
-                              MIN_TWO_COLUMN_WIDTH if self.note.get("twoColumn") else MIN_WIDTH)
+        minimum = max(self.minimumWidth(), MIN_TWO_COLUMN_WIDTH if self.note.get("twoColumn") else 0)
+        target = self.resized(rect, dx, dy, edges, minimum)
         if target != self.geometry():
             self.setGeometry(target)
             self._frame.show_frame(target)
