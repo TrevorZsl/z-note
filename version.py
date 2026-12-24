@@ -1,3 +1,3 @@
 """Single source for application, installer and release versions."""
 
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
