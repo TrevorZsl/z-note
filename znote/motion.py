@@ -16,6 +16,30 @@ DOCK_STAGGER = 0.34       # 书签依次抽出或缩回的错峰占比上限
 DOCK_SCROLL = 0.12
 WHEEL_TIME_CONSTANT = .04
 WHEEL_POINTS = 27         # 每格滚轮 27pt
+LIFT, GLIDE = 30, 26      # 拖动行：浮起、滑动的弹簧快慢，约 0.15 秒走完九成
+CARET_BACK = .12          # 拖动的行落稳多久后光标再出现
+
+
+def frame_interval(rate):
+    """按屏幕刷新率每次刷新走两拍（毫秒），任何屏幕都不漏帧。"""
+    return max(1, int(500 / rate))
+
+
+class Spring:
+    """临界阻尼弹簧，不回弹。按时间求解析解，60Hz 和 144Hz 走同一条轨迹；中途改目标时速度接得上。"""
+    __slots__ = "x", "v"
+
+    def __init__(self, x=0.0, v=0.0):
+        self.x, self.v = x, v
+
+    def step(self, target, rate, dt, rest):
+        """rest 是 (距离, 速度)：都低于它时停在 target。"""
+        away = self.x - target
+        push, left = self.v + rate * away, math.exp(-rate * dt)
+        self.x = target + (away + push * dt) * left
+        self.v = (push - rate * (away + push * dt)) * left
+        if abs(self.x - target) < rest[0] and abs(self.v) < rest[1]:
+            self.x, self.v = float(target), 0.0
 
 
 def smoothstep(t):

@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>行拖动动效效果图</title>
+<style>
+:root{--bg:#f8f9fa;--fg:#202124;--muted:#f1f2f3;--mfg:#6b7280;--border:#e4e7eb;--primary:#171717}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 "HarmonyOS Sans SC",-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:1240px;margin:0 auto;padding:36px 40px 72px}
+header{display:flex;flex-wrap:wrap;gap:16px 24px;align-items:flex-start;justify-content:space-between}
+h1{margin:0;font-size:28px;line-height:1.25;letter-spacing:-.01em}
+.sub{margin:8px 0 0;color:var(--mfg)}
+.acts{display:flex;gap:18px;align-items:center;padding-top:4px}
+button{height:32px;padding:0 12px;border:0;border-radius:10px;background:var(--primary);color:#fff;font:500 13.5px/1 inherit;font-family:inherit;white-space:nowrap;cursor:pointer}
+button:hover{background:#333}
+.switch{display:flex;gap:8px;align-items:center;font-size:13.5px;white-space:nowrap;cursor:pointer}
+.switch input{position:absolute;opacity:0}
+.switch i{width:34px;height:20px;border-radius:99px;background:#d5d9de;position:relative;transition:background .15s}
+.switch i::after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:left .15s}
+.switch input:checked+i{background:var(--primary)}
+.switch input:checked+i::after{left:16px}
+button:focus-visible,.switch input:focus-visible+i{outline:3px solid rgba(115,123,134,.35);outline-offset:1px}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:36px 32px;margin-top:34px}
+h2{margin:0;font-size:15px;font-weight:600;display:flex;gap:8px;align-items:center}
+.tag{border-radius:6px;background:#eceef0;padding:0 6px;font-size:11.5px;font-weight:500;line-height:20px;color:var(--mfg)}
+.notes p{margin:4px 0 14px;min-height:40px;font-size:13px;line-height:20px;color:var(--mfg)}
+canvas{display:block;width:100%;max-width:420px;aspect-ratio:513/476;border-radius:3.1%/3.4%;box-shadow:0 10px 28px rgba(0,0,0,.08),0 1px 3px rgba(0,0,0,.06);touch-action:none}
+.changes{margin-top:52px}
+.row{display:grid;grid-template-columns:88px 1fr 1fr;gap:28px;padding:13px 0;border-bottom:1px solid rgba(228,231,235,.7);font-size:13.5px}
+.row.top{padding:0 0 10px;border-color:var(--border);font-size:12px;color:var(--mfg)}
+.row>:nth-child(2){color:var(--mfg)}
+@media (max-width:640px){main{padding:24px 20px 48px}.row{grid-template-columns:1fr;gap:4px}.row.top{display:none}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>行拖动动效</h1>
+      <p class="sub">按住每行右侧的手柄上下拖，三张便签都可以试。拖动中按 Esc，或者拖到便签外面松手，都会放弃。</p>
+    </div>
+    <div class="acts">
+      <label class="switch"><input type="checkbox" id="slow"><i></i>慢放 5 倍</label>
+      <button id="play">一起演示</button>
+    </div>
+  </header>
+
+  <div class="notes">
+    <section>
+      <h2>现状</h2>
+      <p>卡片突然出现，其他行一帧跳过去，松手一帧弹回。</p>
+      <canvas data-kind="now" aria-label="现状的拖动效果"></canvas>
+    </section>
+    <section>
+      <h2>方案 A：浮起让位<span class="tag">已选定</span></h2>
+      <p>整行浮起来跟着手走，其他行提前滑开，松手后滑进空出来的位置。</p>
+      <canvas data-kind="lift" aria-label="方案 A 的拖动效果"></canvas>
+    </section>
+    <section>
+      <h2>方案 B：插入线</h2>
+      <p>原行留在原处变淡，只有一条线跟着手走。最安静也不挡字，但少了拿在手里的感觉。</p>
+      <canvas data-kind="line" aria-label="方案 B 的拖动效果"></canvas>
+    </section>
+  </div>
+
+  <div class="changes">
+    <div class="row top"><span>时机</span><span>现状</span><span>方案 A</span></div>
+    <div class="row"><span>拿起</span><span>移动 5 像素后卡片才突然出现，整行跟着跳 5 像素</span><span>按下就浮起，阴影约 0.15 秒淡入，文字一个像素都不动</span></div>
+    <div class="row"><span>让位</span><span>要拖过整整一行才换位，旁边的行一帧跳过去</span><span>拖过半行就让开，旁边的行滑过去，中途往回拖也接得上</span></div>
+    <div class="row"><span>画面</span><span>灰蓝底、重复的灰字、硬边投影，每行还都冒出手柄</span><span>只有一张白卡片和一层柔和阴影，空出来的位置就是落点</span></div>
+    <div class="row"><span>松手</span><span>一帧跳回格子，边框和手柄同时消失，光标立刻闪出来</span><span>顺着松手时的速度滑进格子并放平，光标等落稳再出现</span></div>
+    <div class="row"><span>拖到边缘</span><span>每 30 毫秒跳 8 像素，卡片会被边缘切掉</span><span>越靠边滚得越快，连续滚动，卡片始终完整</span></div>
+    <div class="row"><span>放弃</span><span>指针一离开正文区，松手就作废，画面上看不出来</span><span>在便签上松手都算数。拖到便签外面，空位回到原处，松手等于没动</span></div>
+    <div class="row"><span>鼠标光标</span><span>四向箭头</span><span>不变，还是原来的四向箭头</span></div>
+    <div class="row"><span>屏幕刷新率</span><span>现有动效按固定间隔出帧，不看屏幕，按 10 毫秒推算，144Hz 屏上约三成刷新没有新画面</span><span>按每台电脑当前屏幕的刷新率出帧，位置按实际时间算，快慢都一样<span id="hz"></span></span></div>
+  </div>
+</main>
+
+<script>
+'use strict';
+// ---- 尺寸、颜色和现有程序一致（znote/editor.py、note_window.py），单位是物理像素 ----
+const W = 513, H = 476, ED = {x: 24, y: 60, w: 465, h: 356};
+const PAD_X = 12, PAD_Y = 10, GUTTER = 54, ABOVE = 9, BELOW = 10, LINE = 32, ASCENT = 26, CHECK = 29, TODO_X = 56, FADE = 48;
+const SERIF = '"Times New Roman", SimSun, "Songti SC", serif';
+const TEXT = '#2B2F36', INK = '#4B5563';
+const SEED = [
+  ['todo', '买咖啡豆'], ['text', '给设计稿补标注'], ['text', '整理上周的会议纪要'], ['text', '核对报销单据'],
+  ['text', '更新项目排期，同步给大家'], ['todo', '预约周六的体检'], ['text', '续借图书馆的书'],
+  ['todo', '回复房东关于续租的消息，顺便问一下物业费'], ['todo', '周五前交季度总结'], ['text', '挑一份生日礼物']];
+const ICONS = {   // Lucide，与 assets/icons 相同
+  pin: 'M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z',
+  down: 'M12 3v12m-5-5 5 5 5-5M5 21h14',
+  columns: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 3v18',
+  trash: 'M10 11v6M14 11v6M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2',
+  plus: 'M5 12h14M12 5v14', minus: 'M5 12h14'};
+for (const name in ICONS) ICONS[name] = new Path2D(ICONS[name]);
+
+// ---- 动效参数：弹簧的快慢，越大越快。都是临界阻尼，不回弹 ----
+const LIFT = 30, GLIDE = 26;
+
+/** 弹簧的解析解：结果只取决于经过的时间，60Hz 和 144Hz 走同一条轨迹；中途改目标时速度接得上。 */
+function spring(s, target, w, dt) {
+  const a = s.x - target, b = s.v + w * a, e = Math.exp(-w * dt);
+  s.x = target + (a + b * dt) * e;
+  s.v = (b - w * (a + b * dt)) * e;
+  if (Math.abs(s.x - target) < .002 && Math.abs(s.v) < .02) { s.x = target; s.v = 0; }
+}
+const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
+const still = () => ({x: 0, v: 0});
+
+/** 拖出正文边缘时带一点阻力，卡片始终完整可见；行比正文区还高时直接跟手。 */
+function rubber(y, max) {
+  if (max < 0) return y;
+  const give = over => 14 * (1 - Math.exp(-over / 60));
+  return y < 0 ? -give(-y) : y > max ? max + give(y - max) : y;
+}
+
+const ruler = document.createElement('canvas').getContext('2d');
+ruler.font = `29px ${SERIF}`;
+function wrap(text, left) {
+  const room = ED.w - PAD_X - GUTTER - left, out = [];
+  for (let start = 0; start < text.length;) {
+    let end = start + 1;
+    while (end < text.length && ruler.measureText(text.slice(start, end + 1)).width <= room) end++;
+    if (end < text.length && '，。、'.includes(text[end])) end--;
+    out.push(text.slice(start, end));
+    start = end;
+  }
+  return out;
+}
+
+function roundRect(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function icon(g, name, x, y, size, color = INK, width = 2) {
+  g.save(); g.translate(x, y); g.scale(size / 24, size / 24);
+  g.lineWidth = width; g.lineCap = g.lineJoin = 'round'; g.strokeStyle = color; g.stroke(ICONS[name]); g.restore();
+}
+
+class Note {
+  constructor(canvas) {
+    this.canvas = canvas; this.g = canvas.getContext('2d'); this.kind = canvas.dataset.kind;
+    this.reset(); this.listen();
+  }
+  reset() {
+    this.rows = SEED.map(([type, text]) => {
+      const left = type === 'todo' ? TODO_X : PAD_X, lines = wrap(text, left);
+      return {type, left, lines, h: ABOVE + BELOW + LINE * lines.length, shift: still(), lift: still(), dim: still()};
+    });
+    this.scroll = 0; this.speed = still(); this.drag = this.hover = this.pointer = this.fake = null;
+    this.marks = [...SEED, null].map(still);    // 方案 B：每个间隙上插入线的不透明度
+    this.clock = 0; this.quietSince = 0; this.focused = false;
+  }
+
+  // ---- 布局 ----
+  /** 屏幕上看到的行顶，对齐到整像素，文字和勾选框一起动。 */
+  seen(r) { return Math.round((ED.y + this.top(r) - this.scroll + r.shift.x) * this.k) / this.k - ED.y; }
+  top(row) { let y = PAD_Y; for (const r of this.rows) { if (r === row) break; y += r.h; } return y; }
+  get maxScroll() { return Math.max(0, this.rows.reduce((sum, r) => sum + r.h, 2 * PAD_Y) - ED.h); }
+  rowAt(y) { return this.rows.find(r => y >= this.top(r) && y < this.top(r) + r.h) || null; }
+  inText(p) { return p.x >= 0 && p.x < ED.w && p.y >= 0 && p.y < ED.h; }
+  /** 在便签外面：窗口边缘 7 像素是拉伸区，也算外面。 */
+  outside(p) { return p.x < 7 - ED.x || p.x >= W - 7 - ED.x || p.y < 7 - ED.y || p.y >= H - 7 - ED.y; }
+  onHandle(p) { return this.rowAt(p.y + this.scroll) && p.x >= ED.w - 55 && p.x < ED.w - 19; }
+
+  /** 换顺序：每行从当前看到的位置出发滑到新位置。 */
+  reorder(next) {
+    const before = new Map(this.rows.map(r => [r, this.top(r)]));
+    this.rows = next;
+    for (const r of next) r.shift.x += before.get(r) - this.top(r);
+  }
+  placed(row, slot) { const next = this.rows.filter(r => r !== row); next.splice(slot, 0, row); return next; }
+
+  // ---- 手势 ----
+  press(p) {
+    if (!this.onHandle(p)) return false;
+    const row = this.rowAt(p.y + this.scroll), at = this.rows.indexOf(row);
+    const seen = this.top(row) - this.scroll + row.shift.x;    // 从当前看到的位置拿起，还在归位途中也能接住
+    this.pointer = p; this.hover = row; this.focused = true;
+    this.drag = {row, from: p, order: this.rows, scroll: this.scroll, slot: at, source: at, active: false, tick: 0, trail: [],
+      grab: p.y - seen, slip: {x: seen - rubber(seen, ED.h - row.h), v: 0}};    // slip：只露出一半的行拿起后滑进来
+    return true;
+  }
+  move(p) {
+    this.pointer = p;
+    const d = this.drag;
+    if (!d) { this.hover = this.inText(p) ? this.rowAt(p.y + this.scroll) : null; return; }
+    if (this.kind === 'now') {
+      if (!d.active && Math.max(Math.abs(p.x - d.from.x), Math.abs(p.y - d.from.y)) < 5) return;
+      d.active = true;
+      this.retarget();
+    } else if (Math.abs(p.y - d.from.y) > 8) d.active = true;    // 没真正移动前不自动滚动
+  }
+  release() {
+    const d = this.drag;
+    if (!d) return;
+    // 没换位置就连滚动一起还原；现有程序的指针离开正文区也算放弃
+    if (d.slot === d.source || this.kind === 'now' && !this.inText(this.pointer)) this.cancel();
+    else if (this.kind === 'now') this.rows = this.placed(d.row, d.slot);
+    else if (this.kind === 'line') { this.reorder(this.placed(d.row, d.slot)); d.row.lift.v = 35; }   // 到松手才换位，途中略微浮起
+    this.drag = null;
+    if (this.kind !== 'now') {
+      const s = d.row.shift, first = d.trail[0], last = d.trail[d.trail.length - 1];
+      let v = first && last[0] > first[0] ? clamp((last[1] - first[1]) / (last[0] - first[0]), -400, 400) : 0;
+      // 朝空位去的速度不超过弹簧能刹住的程度，不会冲过头
+      if (s.x * v < 0) v = -Math.sign(s.x) * Math.min(Math.abs(v), GLIDE * Math.abs(s.x));
+      s.v = v;
+    }
+    this.move(this.pointer);
+  }
+  cancel() {
+    const d = this.drag;
+    if (!d) return;
+    this.drag = null;
+    if (this.kind !== 'now') {
+      this.reorder(d.order);
+      for (const r of this.rows) r.shift.x += d.scroll - this.scroll;
+    }
+    this.scroll = d.scroll;
+  }
+
+  // ---- 现状：与 editor.py 的 _drag_target、_drag_tick 相同 ----
+  retarget() {
+    const d = this.drag, order = this.rows.filter(r => r !== d.row);
+    order.splice(d.slot, 0, null);
+    let y = PAD_Y - this.scroll, target = order.length - 1;
+    for (let slot = 0; slot < order.length; slot++) {
+      const h = (order[slot] || d.row).h;
+      if (this.pointer.y < y) { target = slot; break; }
+      if (this.pointer.y < y + h) {
+        const boundary = slot + (this.pointer.y >= y + h / 2);
+        target = order[slot] ? boundary - (d.slot < boundary) : d.slot;
+        break;
+      }
+      y += h;
+    }
+    d.slot = clamp(target, 0, order.length - 1);
+  }
+  advanceNow(dt) {
+    const d = this.drag;
+    if (!d || !d.active) return;
+    for (d.tick += dt; d.tick >= .03; d.tick -= .03) {
+      const step = !this.inText(this.pointer) ? 0 : this.pointer.y < 36 ? -8 : this.pointer.y > ED.h - 36 ? 8 : 0;
+      this.scroll = clamp(this.scroll + step, 0, this.maxScroll);
+      this.retarget();
+    }
+  }
+
+  // ---- 新方案 ----
+  /** 离卡片最近的格子。留 8 像素迟滞，停在中线上手抖也不会来回换。 */
+  nearest(rows, y, current) {
+    let top = PAD_Y, best = current, least = Infinity, now = 0;
+    [...rows, null].forEach((r, slot) => {
+      const far = Math.abs(top - y);
+      if (slot === current) now = far;
+      if (far < least) { least = far; best = slot; }
+      top += r ? r.h : 0;
+    });
+    return least + 8 < now ? best : current;
+  }
+  advance(dt) {
+    this.clock += dt;
+    if (this.kind === 'now') return this.advanceNow(dt);
+    const d = this.drag;
+    if (d) {
+      // 边缘自动滚动：越靠边越快，速度本身也平滑变化。拖到便签外面时空位回到原处，松手等于没动
+      const away = this.outside(this.pointer), zone = 64, y = this.pointer.y, depth = y < zone ? (y - zone) / zone : y > ED.h - zone ? (y - ED.h + zone) / zone : 0;
+      spring(this.speed, d.active && !away ? Math.sign(depth) * Math.min(2, depth * depth) * 300 : 0, 16, dt);
+      this.scroll = clamp(this.scroll + this.speed.x * dt, 0, this.maxScroll);
+
+      if (this.kind === 'lift') {
+        spring(d.slip, 0, GLIDE, dt);
+        const seen = rubber(y - d.grab, ED.h - d.row.h) + d.slip.x;
+        const slot = away ? d.source : this.nearest(this.rows.filter(r => r !== d.row), seen + this.scroll, d.slot);
+        if (slot !== d.slot) { this.reorder(this.placed(d.row, slot)); d.slot = slot; }
+        d.row.shift.x = seen + this.scroll - this.top(d.row); d.row.shift.v = 0;
+        d.trail.push([this.clock, seen]);
+        while (this.clock - d.trail[0][0] > .06) d.trail.shift();
+      } else {
+        d.gap = away ? d.source : this.nearest(this.rows, clamp(y, 0, ED.h) + this.scroll, d.gap ?? d.source);
+        d.slot = d.gap - (d.gap > d.source);
+      }
+    } else this.speed = still();
+
+    for (const r of this.rows) {
+      const held = d && d.row === r, up = held && this.kind === 'lift';
+      if (!up) spring(r.shift, 0, GLIDE, dt);
+      spring(r.lift, up ? 1 : 0, up ? LIFT : GLIDE, dt);
+      spring(r.dim, held && !up ? 1 : 0, LIFT, dt);
+      if (held || r.lift.x > .02 || Math.abs(r.shift.x) > .5) this.quietSince = this.clock;
+    }
+    // 插入线原处淡出、新处淡入，不从字上划过，免得像删除线
+    const gap = this.kind === 'line' && d && d.slot !== d.source ? d.gap : -1;
+    this.marks.forEach((mark, i) => spring(mark, i === gap ? 1 : 0, LIFT, dt));
+  }
+
+  // ---- 绘制 ----
+  draw() {
+    const g = this.g, size = this.canvas.clientWidth * devicePixelRatio;
+    if (Math.abs(this.canvas.width - size) > 1) { this.canvas.width = Math.round(size); this.canvas.height = Math.round(size * H / W); }
+    const k = this.k = this.canvas.width / W;
+    g.setTransform(k, 0, 0, k, 0, 0);
+    this.drawChrome(g);
+    g.save(); g.translate(ED.x, ED.y);
+    g.save(); g.beginPath(); g.rect(0, 0, ED.w, ED.h); g.clip();
+    if (this.kind === 'now' && this.drag && this.drag.active) { this.drawNowDrag(g); this.drawFades(g); g.restore(); }
+    else {
+      const floating = this.rows.filter(r => r.lift.x > .002 || r.lift.v > 0), held = this.drag && this.drag.row;
+      for (const r of [...this.rows.filter(r => !floating.includes(r)), ...floating]) {
+        const y = this.seen(r);
+        // 浮起的行在正文里照常画着，垫一条白底盖住经过的行，这样上面的卡片淡入淡出时文字不会闪
+        if (floating.includes(r)) { g.fillStyle = '#fff'; g.fillRect(0, y, ED.w, r.h); }
+        g.globalAlpha = 1 - .7 * r.dim.x;
+        this.drawRow(g, r, y);
+        g.globalAlpha = 1;
+        if (held && this.kind === 'lift' ? held === r : this.hover === r && !(held && this.kind === 'line')) this.drawHandle(g, ED.w - 31, y + r.h / 2);
+      }
+      this.drawCaret(g);
+      this.drawMarks(g);
+      this.drawFades(g);
+      g.restore();
+      floating.sort((a, b) => a.lift.x - b.lift.x).forEach(r => this.drawCard(g, r));
+    }
+    g.restore();
+    if (this.fake) this.drawPointer(g, this.fake);
+  }
+  drawChrome(g) {
+    g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+    icon(g, 'pin', 31, 20, 22); icon(g, 'down', 65, 20, 22);
+    icon(g, 'columns', 338, 20, 22); icon(g, 'trash', 378, 20, 22); icon(g, 'plus', 418, 20, 22); icon(g, 'minus', 455, 20, 22);
+    roundRect(g, 102, 10, 90, 40, 11); g.lineWidth = 1; g.strokeStyle = '#E2E4E8'; g.stroke();
+    g.textAlign = 'center'; g.fillStyle = '#1F2328'; g.font = `bold 27px ${SERIF}`; g.fillText('本周', 147, 39);
+    g.font = `24px ${SERIF}`; g.fillStyle = '#666D75'; g.fillText('待办 0/4', 100, 453);
+    g.fillStyle = '#A9AFB6'; g.fillText('清除已完成', 412, 453); g.textAlign = 'left';
+    roundRect(g, 202.25, 426.25, 106.75, 37.75, 9.75); g.lineWidth = 2.5; g.strokeStyle = '#5B6472'; g.stroke();
+    icon(g, 'plus', 243, 432, 26);
+    g.lineWidth = 1; g.strokeStyle = '#DFE2E6'; roundRect(g, .5, .5, W - 1, H - 1, 16); g.stroke();
+  }
+  drawRow(g, r, y, color = TEXT) {
+    if (r.type === 'todo') {
+      roundRect(g, PAD_X + 3 + 2.25, y + Math.floor(r.h / 2) - 14 + 2.25, CHECK - 4.5, CHECK - 4.5, 6);
+      g.lineWidth = 2.5; g.strokeStyle = '#9EA8B5'; g.stroke();
+    }
+    g.font = `29px ${SERIF}`; g.fillStyle = color;
+    r.lines.forEach((text, i) => g.fillText(text, r.left, y + ABOVE + i * LINE + ASCENT));
+  }
+  drawHandle(g, x, y, color = '#9198A2') {
+    g.fillStyle = color;
+    for (const dy of [-4, 0, 4]) { roundRect(g, x - 5, y + dy - .5, 10, 1, .5); g.fill(); }
+  }
+  drawFades(g) {
+    for (const [y, shown] of [[0, this.scroll > 0], [ED.h - FADE, this.scroll < this.maxScroll - .5]]) {
+      if (!shown) continue;
+      const fade = g.createLinearGradient(0, y, 0, y + FADE);
+      fade.addColorStop(y ? 1 : 0, '#fff'); fade.addColorStop(y ? 0 : 1, 'rgba(255,255,255,0)');
+      g.fillStyle = fade; g.fillRect(0, y, ED.w, FADE);
+    }
+  }
+  drawCaret(g) {
+    const calm = this.kind === 'now' ? !(this.drag && this.drag.active) : this.clock - this.quietSince > .12;
+    if (!this.focused || !calm || (this.clock - this.quietSince) % .9 > .6) return;
+    const row = this.rows.find(r => r.lines[0] === SEED[0][1]);
+    g.fillStyle = TEXT; g.fillRect(row.left - 1, this.top(row) - this.scroll + ABOVE, 2, LINE);
+  }
+  /** 现状的拖动画面，与 _paint_drag、paint_card 相同。 */
+  drawNowDrag(g) {
+    const d = this.drag, order = this.rows.filter(r => r !== d.row);
+    order.splice(d.slot, 0, null);
+    let y = PAD_Y - this.scroll;
+    for (const r of order) {
+      const h = (r || d.row).h;
+      if (!r) { roundRect(g, 5, y + 2, ED.w - 10, h - 4, 9); g.fillStyle = 'rgb(238,242,246)'; g.fill(); }
+      this.drawRow(g, r || d.row, y, r ? TEXT : 'rgb(202,203,204)');
+      this.drawHandle(g, ED.w - 43, y + h / 2);
+      y += h;
+    }
+    const top = Math.round(this.pointer.y - d.grab), h = d.row.h;
+    roundRect(g, 6, top + 5, ED.w - 10, h - 5, 10); g.fillStyle = 'rgb(227,230,233)'; g.fill();
+    roundRect(g, 3.5, top + 1.5, ED.w - 11, h - 6, 10); g.fillStyle = '#fff'; g.fill();
+    g.lineWidth = 1; g.strokeStyle = '#AAB7C8'; g.stroke();
+    this.drawRow(g, d.row, top); this.drawHandle(g, ED.w - 43, top + h / 2);
+  }
+  /** 浮起的卡片连阴影、文字整张画好存起来，之后每帧只改位置和不透明度。 */
+  drawCard(g, r) {
+    const k = this.k, pad = 50, left = Math.floor((ED.x - pad) * k), up = Math.round(pad * k);
+    if (!r.card || r.card.k !== k) {
+      const image = document.createElement('canvas'), c = image.getContext('2d');
+      image.k = k; image.width = Math.ceil((ED.w + 2 * pad) * k) + 1; image.height = Math.ceil(r.h * k) + 2 * up;
+      c.setTransform(k, 0, 0, k, ED.x * k - left, up);
+      roundRect(c, -4, 1, ED.w + 8, r.h - 2, 11); c.fillStyle = '#fff';
+      for (const [alpha, blur, drop] of [[.15, 30, 9], [.09, 5, 1.5]]) {
+        c.shadowColor = `rgba(24,30,42,${alpha})`; c.shadowBlur = blur * k; c.shadowOffsetY = drop * k; c.fill();
+      }
+      c.shadowColor = 'transparent'; c.lineWidth = 1; c.strokeStyle = 'rgba(24,30,42,.07)'; c.stroke();
+      this.drawRow(c, r, 0); this.drawHandle(c, ED.w - 31, r.h / 2, '#6B7380');
+      r.card = image;
+    }
+    g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = r.lift.x;
+    g.drawImage(r.card, left, Math.round((ED.y + this.seen(r)) * k) - up);
+    g.restore();
+  }
+  drawMarks(g) {
+    g.save(); g.lineWidth = 2.5; g.lineCap = 'round'; g.strokeStyle = INK;
+    this.marks.forEach((mark, i) => {
+      if (mark.x < .01) return;
+      const y = this.top(this.rows[i]) - this.scroll;
+      g.globalAlpha = mark.x;
+      g.beginPath(); g.arc(PAD_X + 4, y, 4.5, 0, 7); g.moveTo(PAD_X + 8.5, y); g.lineTo(ED.w - 22, y); g.stroke();
+    });
+    g.restore();
+  }
+  /** 三种方案都用现有的四向箭头光标。 */
+  drawPointer(g, p) {
+    g.save(); g.globalAlpha = p.alpha; g.translate(ED.x + p.x, ED.y + p.y); g.lineJoin = g.lineCap = 'round';
+    const arrows = new Path2D();
+    for (const [x, y] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+      arrows.moveTo(x * 17, y * 17); arrows.lineTo(x * 11 - y * 5, y * 11 + x * 5); arrows.lineTo(x * 11 + y * 5, y * 11 - x * 5); arrows.closePath();
+      arrows.rect(x ? (x > 0 ? 5 : -12) : -1.2, y ? (y > 0 ? 5 : -12) : -1.2, x ? 7 : 2.4, y ? 7 : 2.4);
+    }
+    g.strokeStyle = '#fff'; g.lineWidth = 4; g.stroke(arrows); g.fillStyle = '#111'; g.fill(arrows);
+    g.restore();
+  }
+
+  // ---- 真实鼠标 ----
+  listen() {
+    const c = this.canvas, at = e => { const b = c.getBoundingClientRect(); return {x: (e.clientX - b.left) / b.width * W - ED.x, y: (e.clientY - b.top) / b.height * H - ED.y}; };
+    const cursor = () => { c.style.cursor = this.drag || this.pointer && this.onHandle(this.pointer) ? 'move' : 'default'; };
+    c.addEventListener('pointerdown', e => {
+      demo.stop();
+      notes.forEach(n => { n.focused = n === this; });
+      if (e.button === 0 && this.press(at(e))) { c.setPointerCapture(e.pointerId); e.preventDefault(); }
+      cursor();
+    });
+    c.addEventListener('pointermove', e => { if (demo.t < 0) { this.move(at(e)); cursor(); } });
+    c.addEventListener('pointerup', e => { if (demo.t < 0) { this.move(at(e)); this.release(); cursor(); } });
+    c.addEventListener('pointercancel', () => this.cancel());
+    c.addEventListener('pointerleave', () => { if (!this.drag) this.hover = null; });
+    c.addEventListener('wheel', e => {
+      if (!this.maxScroll) return;
+      e.preventDefault(); this.scroll = clamp(this.scroll + e.deltaY * W / c.clientWidth * .5, 0, this.maxScroll);
+    }, {passive: false});
+  }
+}
+
+const notes = [...document.querySelectorAll('canvas')].map(c => new Note(c));
+
+// ---- 一起演示：三张便签收到完全相同的指针路径 ----
+const demo = {
+  t: -1, pressed: false,
+  keys: [[.8, 0], [1.45, 110], [1.62, 110], [2.2, 8], [2.36, 8], [3, 124]],   // [秒, 离起点的像素]
+  start() { this.stop(); notes.forEach(n => { n.reset(); n.focused = true; }); this.t = 0; },
+  stop() {
+    if (this.t < 0) return;
+    this.t = -1; this.pressed = false;
+    notes.forEach(n => { n.cancel(); n.fake = null; n.hover = null; });
+  },
+  at(t) {
+    const ease = u => u * u * u * (10 - 15 * u + 6 * u * u);
+    let [from, y] = this.keys[0];
+    for (const [time, value] of this.keys) {
+      if (t < time) { y += (value - y) * ease(clamp((t - from) / (time - from), 0, 1)); break; }
+      from = time; y = value;
+    }
+    const enter = ease(clamp(t / .45, 0, 1));
+    return {x: ED.w - 31 + 60 * (1 - enter) - y * .05, y: PAD_Y + 51 * 1.5 + 70 * (1 - enter) + y,
+      alpha: clamp(t / .2, 0, 1) * clamp((4.1 - t) / .25, 0, 1)};
+  },
+  advance(dt) {
+    if (this.t < 0) return;
+    this.t += dt;
+    const p = this.at(this.t), down = this.t >= .6 && this.t < 3.12;
+    for (const n of notes) {
+      n.fake = p;
+      if (down && !this.pressed) n.press(p); else n.move(p);
+      if (!down && this.pressed) n.release();
+    }
+    this.pressed = down;
+    if (this.t > 4.1) { this.t = -1; notes.forEach(n => { n.fake = n.hover = null; }); }
+  }};
+
+const slow = document.getElementById('slow'), hz = document.getElementById('hz');
+document.getElementById('play').onclick = () => demo.start();
+addEventListener('keydown', e => { if (e.key === 'Escape') { demo.stop(); notes.forEach(n => n.cancel()); } });
+
+let last = performance.now(), gaps = [];
+function frame(now) {
+  const real = (now - last) / 1000, dt = Math.min(.05, real) * (slow.checked ? .2 : 1);
+  last = now;
+  demo.advance(dt);
+  for (const n of notes) { n.advance(dt); n.draw(); }
+  if (real > 0 && real < .05) gaps.push(real);
+  if (gaps.length === 60) {
+    const rate = Math.round(1 / gaps.sort((a, b) => a - b)[30]);
+    hz.textContent = `。你现在这块屏幕约 ${rate}Hz`;
+    gaps = [];
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+setTimeout(() => demo.t < 0 && demo.start(), 700);
+</script>
+</body>
+</html>

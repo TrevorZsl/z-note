@@ -313,7 +313,7 @@ class RowDragTests(EditorCase):
         self.start(2)
         self.mouse(QEvent.Type.MouseMove, editor.width() - 43, editor.height() - 2)
         for _ in range(5):
-            editor._drag_tick()
+            editor.columns.row_drag.advance(.05)
         self.assertGreater(editor.scroll, 0)
         QTest.keyClick(editor, Qt.Key.Key_Escape)
         self.assertIsNone(editor._drag)
