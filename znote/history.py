@@ -402,7 +402,7 @@ class HistoryWindow(Panel):
 
     def _delete_one(self, key):
         if self._confirm("永久删除这张便签的全部清除记录？此操作无法恢复。" if self.mode == "archives"
-                         else "永久删除这张便签？此操作无法恢复，已清除的待办记录仍会保留。"):
+                         else "永久删除这张便签？此操作无法恢复。"):
             self._delete({key})
 
     # ---- 窗口 ----

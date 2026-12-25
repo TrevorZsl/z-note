@@ -6418,7 +6418,7 @@ class HistoryWindow(tk.Toplevel):
             self._delete_records("noteId", {note_id})
 
     def delete_record(self, record_id):
-        message = ("永久删除这张便签？此操作无法恢复，已清除的待办记录仍会保留。"
+        message = ("永久删除这张便签？此操作无法恢复。"
                    if self.mode == "deletedNotes" else "永久删除这次清除记录？此操作无法恢复。")
         if messagebox.askyesno("永久删除", message, parent=self, permanent=True):
             self._delete_records("id", {record_id})
