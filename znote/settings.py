@@ -106,8 +106,6 @@ class _FontMenu(Control):
         Flag = Qt.WindowType
         self.setWindowFlags(Flag.Popup | Flag.FramelessWindowHint | Flag.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        # 在菜单外按下只关闭菜单，不能顺带点到下面的滑杆。
-        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
         self.setMouseTracking(True)
         self._selector, self._keys = selector, list(FONT_CHOICES)
         self._selected = self._keys.index(selector.key)
@@ -152,6 +150,9 @@ class _FontMenu(Control):
     def mousePressEvent(self, event):
         index = self._at(event.position())
         if index is None:
+            # Windows 上同一次按下仍可能被重放到字体框。
+            self._selector._dismissed_at = event.timestamp()
+            self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
             self.close()
         else:
             self._activate(index)
@@ -188,6 +189,7 @@ class FontSelector(Control):
     def __init__(self, parent, key, changed):
         self.key, self._changed = key, changed
         self._menu = None
+        self._dismissed_at = None
         super().__init__(parent, 10)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -223,7 +225,7 @@ class FontSelector(Control):
         self._changed(key)
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
+        if event.button() == Qt.MouseButton.LeftButton and event.timestamp() != self._dismissed_at:
             self._open_menu()
 
     def keyPressEvent(self, event):

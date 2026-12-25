@@ -86,6 +86,18 @@ class SettingsTests(SettingsCase):
         self.assertIsNot(instance.style, before)
         self.assertEqual(editor.lines, [line("text", "a")])
 
+    def test_repeated_font_selector_clicks_toggle_menu(self):
+        window = self.open_settings()
+        selector = window.font_selector
+        pos = selector.mapTo(window, selector.rect().center())
+        for click in range(1, 8):
+            QTest.mouseClick(window.windowHandle(), LEFT, pos=pos)
+            spin(.03)
+            self.assertEqual(selector._menu is not None, bool(click % 2), click)
+        QTest.mouseClick(window.windowHandle(), LEFT, pos=window.title.mapTo(window, window.title.rect().center()))
+        spin(.03)
+        self.assertIsNone(selector._menu)
+
     def test_font_menu_tracks_state_and_closes_on_deactivation_or_hide(self):
         window = self.open_settings()
         selector = window.font_selector
